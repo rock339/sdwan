@@ -12,6 +12,7 @@ type Config struct {
 	Tun         string
 	MTU         int
 	RelayRegion uint
+	DNSHosts    string
 }
 
 func loadConfig(args []string) (Config, error) {
@@ -25,6 +26,7 @@ func loadConfig(args []string) (Config, error) {
 	fs.StringVar(&cfg.Tun, "tun", "sdwan0", "TUN 接口名")
 	fs.IntVar(&cfg.MTU, "mtu", 1240, "内层 MTU")
 	fs.UintVar(&cfg.RelayRegion, "relay-region", 1, "归属中继区域编号")
+	fs.StringVar(&cfg.DNSHosts, "dns-hosts", "", "把虚拟域名写成 hosts 片段（供 systemd-resolved/dnsmasq 加载）")
 	if err := fs.Parse(args); err != nil {
 		return Config{}, err
 	}

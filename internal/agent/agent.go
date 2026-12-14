@@ -9,6 +9,7 @@ import (
 	"net"
 	"net/netip"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"sdwan/internal/acl"
@@ -45,6 +46,8 @@ type Config struct {
 	Peer *PeerConfig
 	// Relay 是区域中继接入参数（Addr 为空时由 netmap Regions 解析）。
 	Relay *RelayConfig
+	// DNSHostsFile 非空时把 netmap 的虚拟域名写成 hosts 片段（供 systemd-resolved/dnsmasq）。
+	DNSHostsFile string
 }
 
 // PeerConfig 描述单 peer 直连的对端。
@@ -107,6 +110,10 @@ type agentImpl struct {
 
 	ctl      control.Client
 	tokenSrc control.TokenSource
+
+	aclEng acl.Engine
+	aclOn  atomic.Bool
+	answer dns.Resolver
 
 	addrMgr    platform.AddrManager
 	routes     platform.RouteManager
@@ -220,6 +227,15 @@ func New(cfg Config, deps Deps) (Agent, error) {
 				Kind:   proto.EndpointHost,
 			}},
 		})
+	}
+	if deps.ACL != nil {
+		a.aclEng = deps.ACL
+		a.aclOn.Store(true)
+	} else {
+		a.aclEng = acl.NewEngine()
+	}
+	if deps.Resolver != nil {
+		a.answer = deps.Resolver
 	}
 	if a.tnl == nil {
 		a.tnl = tunnel.NewManagerWithTransport(tunnel.NewHandshaker(cfg.NodeKey), a.switchTransport(), a.deliver)

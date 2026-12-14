@@ -33,25 +33,30 @@
 | 包 | 预算 | 当前 |
 | --- | --- | --- |
 | `internal/tunnel` | 1200 | 1081 |
-| `internal/control` | 1450 | 1381 |
+| `internal/control` | 1550 | 1485 |
 | `internal/path` | 700 | 650 |
-| `internal/agent` | 1200 | 1145 |
+| `internal/agent` | 1250 | 1204 |
 | `internal/store`（含 `sqlite` 子包） | 400 | 368 |
 | `internal/platform` | 500 | 411 |
 | `internal/netmap` | 260 | 193 |
 | `internal/token` | 120 | 83 |
 | `internal/relay` | 520 | 452 |
-| `internal/proto` | 80 | 71 |
-| `internal/acl` | 60 | 17 |
-| `internal/dns` | 60 | 25 |
+| `internal/proto` | 80 | 75 |
+| `internal/acl` | 160 | 131 |
+| `internal/dns` | 120 | 96 |
 | `internal/compat` | 40 | 10 |
 | `internal/control/policy` | 40 | 3 |
 | `cmd/agent` | 150 | 136 |
 | `cmd/control` | 130 | 110 |
 | `cmd/relay` | 90 | 75 |
-| **合计** | **6600** | **6202** |
+| **合计** | **6600** | **6574** |
 
-本轮（真实链路验证）新增三个 CLI 的可执行入口（control/agent/relay，+241 行）与
+本轮（ACL + DNS）在 400 行余量内新增：ACL 引擎（131 行）、DNS 解析器与 hosts 交接（96 行）、
+netmap/proto 的规则与记录字段（约 20 行）、control 策略仓库与 ACL/DNS REST（约 100 行）、
+agent 执行面接线（约 45 行）。因单项逼近上限，按 §1.2 调整 `acl`（60→160）、`dns`（60→120）、
+`agent`（1200→1250）、`control`（1450→1550）四项，**合计预算 6600 未上调**。
+
+上一轮（真实链路验证）新增三个 CLI 的可执行入口（control/agent/relay，+241 行）与
 relay 区域表的管理 REST（+43 行）、`Store.UpsertNetwork`（+12 行）；
 按 §1.2 上调 `cmd/*` 单项预算与合计（6400→6600），其余包未动。
 

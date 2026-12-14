@@ -34,6 +34,8 @@ type Map struct {
 	Regions []Region
 	// Routes 是子网路由（非 /32、/128），整块替换。
 	Routes []proto.SubnetRoute
+	// DNSRecords 是虚拟域名记录，整块替换。
+	DNSRecords []proto.DNSRecord
 }
 
 // Update 是全量或增量视图更新。

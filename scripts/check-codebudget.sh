@@ -7,17 +7,17 @@ cd "$(dirname "$0")/.."
 
 declare -A BUDGET=(
 	[internal/tunnel]=1200
-	[internal/control]=1450
+	[internal/control]=1550
 	[internal/path]=700
-	[internal/agent]=1200
+	[internal/agent]=1250
 	[internal/store]=400
 	[internal/platform]=500
 	[internal/netmap]=260
 	[internal/relay]=520
 	[internal/token]=120
 	[internal/proto]=80
-	[internal/acl]=60
-	[internal/dns]=60
+	[internal/acl]=160
+	[internal/dns]=120
 	[internal/compat]=40
 	[internal/control/policy]=40
 	[cmd/agent]=150

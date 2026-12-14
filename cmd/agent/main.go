@@ -56,11 +56,12 @@ func run(ctx context.Context, cfg Config) error {
 	}
 
 	a, err := agent.New(agent.Config{
-		Name:    cfg.Tun,
-		MTU:     cfg.MTU,
-		Listen:  cfg.Listen,
-		NodeKey: proto.NodeKey(nodeKey),
-		Relay:   &agent.RelayConfig{Region: uint32(cfg.RelayRegion)},
+		Name:         cfg.Tun,
+		MTU:          cfg.MTU,
+		Listen:       cfg.Listen,
+		NodeKey:      proto.NodeKey(nodeKey),
+		Relay:        &agent.RelayConfig{Region: uint32(cfg.RelayRegion)},
+		DNSHostsFile: cfg.DNSHosts,
 	}, agent.Deps{
 		Tun:     platform.NewTunProvider(),
 		Routes:  platform.NewRouteManager(),

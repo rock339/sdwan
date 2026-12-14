@@ -794,7 +794,7 @@ func deltaKey(b byte) proto.NodeKey {
 
 func TestAdminRelayRegions(t *testing.T) {
 	fs := newFakeStore()
-	srv := httptest.NewServer(NewAdminHandler(fs))
+	srv := httptest.NewServer(NewAdminHandler(fs, NewPolicyStore()))
 	defer srv.Close()
 
 	body := strings.NewReader(`{"id":5,"name":"cn","hosts":["a:443","b:443"]}`)
@@ -822,5 +822,41 @@ func TestAdminRelayRegions(t *testing.T) {
 	}
 	if len(regions) != 1 || regions[0].ID != 5 || len(regions[0].Hosts) != 2 {
 		t.Fatalf("regions = %+v", regions)
+	}
+}
+
+func TestAdminACLAndDNS(t *testing.T) {
+	fs := newFakeStore()
+	policy := NewPolicyStore()
+	srv := httptest.NewServer(NewAdminHandler(fs, policy))
+	defer srv.Close()
+
+	put := func(path, body string) int {
+		req, err := http.NewRequest(http.MethodPut, srv.URL+path, strings.NewReader(body))
+		if err != nil {
+			t.Fatalf("NewRequest: %v", err)
+		}
+		resp, err := http.DefaultClient.Do(req)
+		if err != nil {
+			t.Fatalf("PUT %s: %v", path, err)
+		}
+		_ = resp.Body.Close()
+		return resp.StatusCode
+	}
+
+	if code := put("/acl", `{"netId":1,"rules":[{"Src":"10.0.0.0/24","Dst":"10.0.1.0/24","Proto":6,"Ports":[{"Lo":80,"Hi":80}]}]}`); code != http.StatusNoContent {
+		t.Fatalf("PUT /acl status = %d", code)
+	}
+	rules, version := policy.Rules(1)
+	if len(rules) != 1 || version != 1 || rules[0].Proto != 6 {
+		t.Fatalf("rules = %+v version=%d", rules, version)
+	}
+
+	if code := put("/dns", `{"netId":1,"records":[{"Name":"nas.sdwan","Addrs":["10.0.0.2"]}]}`); code != http.StatusNoContent {
+		t.Fatalf("PUT /dns status = %d", code)
+	}
+	records := policy.DNSRecords(1)
+	if len(records) != 1 || records[0].Name != "nas.sdwan" {
+		t.Fatalf("records = %+v", records)
 	}
 }

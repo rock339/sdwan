@@ -1,10 +1,13 @@
 package agent
 
 import (
+	"bytes"
 	"context"
 	"net/netip"
+	"os"
 	"time"
 
+	"sdwan/internal/dns"
 	"sdwan/internal/netmap"
 	"sdwan/internal/path"
 	"sdwan/internal/proto"
@@ -79,6 +82,9 @@ func (a *agentImpl) applyNetmap(ctx context.Context, m netmap.Map) {
 
 	// 地址与路由随 netmap 热更新（失败由平台层回滚，保留旧状态）。
 	a.reconcileSelf(ctx, m)
+
+	// ACL 与 DNS 记录随 netmap 生效。
+	a.applyPolicy(m)
 }
 
 // watchTokens 轮询令牌变化；轮换后重建中继连接。
@@ -189,4 +195,44 @@ func (a *agentImpl) upsertPeer(p proto.Peer) {
 	for _, prefix := range p.Addrs {
 		a.byIP[prefix.Addr()] = p.Key
 	}
+}
+
+// applyPolicy 把 netmap 的 ACL 规则与 DNS 记录应用到本地执行面。
+func (a *agentImpl) applyPolicy(m netmap.Map) {
+	if a.aclEng != nil {
+		_ = a.aclEng.Update(m.Filters, m.Version)
+		a.aclOn.Store(len(m.Filters) > 0)
+	}
+	if len(m.DNSRecords) == 0 {
+		return
+	}
+
+	zone := dns.NewZone(m.DNSRecords)
+	a.mu.Lock()
+	a.answer = dns.NewResolver(zone, nil)
+	a.mu.Unlock()
+
+	if a.cfg.DNSHostsFile == "" {
+		return
+	}
+	var buf bytes.Buffer
+	if err := dns.WriteHosts(&buf, m.DNSRecords); err != nil {
+		return
+	}
+	tmp := a.cfg.DNSHostsFile + ".tmp"
+	if err := os.WriteFile(tmp, buf.Bytes(), 0o644); err != nil {
+		return
+	}
+	_ = os.Rename(tmp, a.cfg.DNSHostsFile)
+}
+
+// ResolveDNS 用 netmap 下发的虚拟域做解析（供 CLI/测试与本地 DNS 服务复用）。
+func (a *agentImpl) ResolveDNS(ctx context.Context, q dns.Query) (dns.Answer, error) {
+	a.mu.RLock()
+	r := a.answer
+	a.mu.RUnlock()
+	if r == nil {
+		return dns.Answer{}, dns.ErrNotFound
+	}
+	return r.Resolve(ctx, q)
 }

@@ -100,6 +100,12 @@ type DNSRoute struct {
 	Servers []netip.Addr
 }
 
+// DNSRecord 是虚拟域名解析记录（A/AAAA）。
+type DNSRecord struct {
+	Name  string
+	Addrs []netip.Addr
+}
+
 // DNSConfig 是控制面下发的 DNS 配置。
 type DNSConfig struct {
 	Servers []netip.Addr

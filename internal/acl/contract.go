@@ -23,6 +23,3 @@ type Engine interface {
 	Allow(dir Direction, pkt []byte) bool
 	Stats() Stats
 }
-
-// NewEngine 构造过滤引擎。
-func NewEngine() Engine { panic("not implemented") }

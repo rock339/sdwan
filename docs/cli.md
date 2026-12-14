@@ -31,6 +31,18 @@ curl -X PUT http://127.0.0.1:8080/relay-regions \
 
 # 查看区域表
 curl http://127.0.0.1:8080/relay-regions
+
+# ACL：按节点虚拟网段/协议/端口下发规则（默认拒绝，未命中即丢包）
+curl -X PUT http://127.0.0.1:8080/acl -d '{"netId":1,"rules":[
+  {"Src":"10.0.0.0/24","Dst":"10.0.0.2/32","Proto":17,"Ports":[{"Lo":53,"Hi":53}]}
+]}'
+curl 'http://127.0.0.1:8080/acl?net=1'
+
+# DNS：维护虚拟域名记录（A/AAAA）
+curl -X PUT http://127.0.0.1:8080/dns -d '{"netId":1,"records":[
+  {"Name":"nas.sdwan","Addrs":["10.0.0.2","fd00::2"]}
+]}'
+curl 'http://127.0.0.1:8080/dns?net=1'
 ```
 
 返回：`PUT` 成功为 `204 No Content`；`GET` 返回 `[{"ID":1,"Name":"home","Hosts":[...]}]`。
@@ -69,6 +81,7 @@ curl http://127.0.0.1:8080/relay-regions
 | `-tun` | `sdwan0` | TUN 接口名 |
 | `-mtu` | `1240` | 内层 MTU（外层 1280） |
 | `-relay-region` | `1` | 归属中继区域编号 |
+| `-dns-hosts` | 空 | 把虚拟域名写成 hosts 片段；交给 systemd-resolved（/etc/hosts）或 dnsmasq（addn-hosts）加载 |
 
 ```bash
 sudo ./bin/agent -listen 0.0.0.0:41641 -control wss://control.example \

@@ -34,8 +34,5 @@ type Server interface {
 	Shutdown(ctx context.Context) error
 }
 
-// NewResolver 构造解析器。
-func NewResolver(z Zone, upstream []netip.Addr) Resolver { panic("not implemented") }
-
 // NewServer 构造本地 DNS 服务。
 func NewServer(r Resolver, addr string) Server { panic("not implemented") }

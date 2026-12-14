@@ -4,6 +4,7 @@ import (
 	"context"
 	"net/netip"
 
+	"sdwan/internal/acl"
 	"sdwan/internal/path"
 	"sdwan/internal/platform"
 	"sdwan/internal/proto"
@@ -25,6 +26,10 @@ func (a *agentImpl) tunLoop(ctx context.Context) error {
 			return err
 		}
 		if n == 0 {
+			continue
+		}
+
+		if a.aclOn.Load() && !a.aclEng.Allow(acl.Egress, buf[:n]) {
 			continue
 		}
 
@@ -127,6 +132,9 @@ func (a *agentImpl) udpLoop(ctx context.Context) error {
 
 // deliver 把解密后的内层包写入 TUN。
 func (a *agentImpl) deliver(_ proto.NodeKey, payload []byte) error {
+	if a.aclOn.Load() && !a.aclEng.Allow(acl.Ingress, payload) {
+		return nil
+	}
 	tun := a.tunDevice()
 	if tun == nil {
 		return ErrNotReady
