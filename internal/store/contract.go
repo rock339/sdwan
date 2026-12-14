@@ -3,6 +3,7 @@ package store
 
 import (
 	"context"
+	"errors"
 
 	"sdwan/internal/proto"
 )
@@ -25,6 +26,13 @@ type Device struct {
 	Addr6  string
 	Online bool
 }
+
+// 存储层错误。
+var (
+	ErrNotFound          = errors.New("store: not found")
+	ErrInvalidDSN        = errors.New("store: invalid dsn")
+	ErrUnsupportedDriver = errors.New("store: unsupported driver")
+)
 
 // Route 是一条子网路由记录。
 type Route struct {

@@ -42,6 +42,14 @@ var (
 	ErrReplay          = errors.New("tunnel: replayed counter")
 )
 
+// scratch 复用 nonce 与 AAD 的栈上空间，避免热路径每包 4 次小分配。
+type scratch struct {
+	nonce [12]byte
+	aad   [HeaderLen + 32]byte
+}
+
+var scratchPool = sync.Pool{New: func() any { return new(scratch) }}
+
 // session 是一对节点之间的一次握手产物：两个方向各自独立密钥与计数器。
 type session struct {
 	keyID       uint64
@@ -107,7 +115,7 @@ func (s *session) KeyID() uint64 { return s.keyID }
 // Seal 加密一帧业务数据，返回完整线格式（24B 头 + 密文 + 16B 标签）。
 func (s *session) Seal(dst proto.NodeKey, plaintext []byte) ([]byte, error) {
 	s.mu.Lock()
-	if s.closed {
+	if s.closed || s.send == nil {
 		s.mu.Unlock()
 		return nil, ErrSessionClosed
 	}
@@ -117,14 +125,20 @@ func (s *session) Seal(dst proto.NodeKey, plaintext []byte) ([]byte, error) {
 	}
 	s.sendCounter++
 	counter := s.sendCounter
+	aead := s.send // 本地持有，避免 Close 置空后空指针
 	s.mu.Unlock()
 
-	hdr, err := MarshalHeader(Frame{Type: FrameData, KeyID: s.keyID, Counter: counter})
+	// 一次分配：24B 头 + 密文 + 16B 标签，AAD 用栈上数组。
+	buf := make([]byte, 0, HeaderLen+len(plaintext)+TagLen)
+	buf, err := AppendHeader(buf, Frame{Type: FrameData, KeyID: s.keyID, Counter: counter})
 	if err != nil {
 		return nil, err
 	}
-	nonce := Nonce(counter)
-	wire := s.send.Seal(hdr, nonce[:], plaintext, AAD(hdr, dst))
+	sc := scratchPool.Get().(*scratch)
+	defer scratchPool.Put(sc)
+	sc.nonce = Nonce(counter)
+	aad := AppendAAD(sc.aad[:0], buf, dst)
+	wire := aead.Seal(buf, sc.nonce[:], plaintext, aad)
 	s.packetsSent.Add(1)
 	return wire, nil
 }
@@ -143,14 +157,18 @@ func (s *session) Open(src proto.NodeKey, wire []byte) ([]byte, error) {
 	}
 
 	s.mu.Lock()
-	closed := s.closed
+	aead := s.recv // 本地持有，避免 Close 置空后空指针
+	closed := s.closed || aead == nil
 	s.mu.Unlock()
 	if closed {
 		return nil, ErrSessionClosed
 	}
 
-	nonce := Nonce(f.Counter)
-	plaintext, err := s.recv.Open(nil, nonce[:], f.Payload, AAD(wire[:HeaderLen], s.local))
+	sc := scratchPool.Get().(*scratch)
+	defer scratchPool.Put(sc)
+	sc.nonce = Nonce(f.Counter)
+	aad := AppendAAD(sc.aad[:0], wire[:HeaderLen], s.local)
+	plaintext, err := aead.Open(nil, sc.nonce[:], f.Payload, aad)
 	if err != nil {
 		return nil, ErrAuth
 	}

@@ -32,6 +32,8 @@ jobs:
             echo "$unformatted"
             exit 1
           fi
+      - name: code budget
+        run: ./scripts/check-codebudget.sh
 
   arch:
     name: import rules

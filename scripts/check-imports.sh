@@ -17,6 +17,7 @@ allowed_deps() {
 	sdwan/internal/relay) echo "sdwan/internal/proto" ;;
 	sdwan/internal/token) echo "sdwan/internal/proto" ;;
 	sdwan/internal/store) echo "sdwan/internal/proto" ;;
+	sdwan/internal/store/sqlite) echo "sdwan/internal/proto sdwan/internal/store" ;;
 	sdwan/internal/control) echo "sdwan/internal/proto sdwan/internal/netmap sdwan/internal/store sdwan/internal/token" ;;
 	sdwan/internal/control/policy) echo "sdwan/internal/proto" ;;
 	sdwan/internal/compat) echo "sdwan/internal/proto" ;;

@@ -22,6 +22,17 @@ func newTestManager(t *testing.T, endpoints ...proto.Endpoint) (*manager, proto.
 	return m, peer
 }
 
+// drainEvents 清空已有事件，避免初始激活事件干扰断言。
+func drainEvents(m *manager) {
+	for {
+		select {
+		case <-m.Subscribe():
+		default:
+			return
+		}
+	}
+}
+
 func stateOf(m *manager, peer proto.NodeKey, e proto.Endpoint) *pathState {
 	return m.peers[peer].paths[pathKey{kind: KindDirect, addr: e.Addr, port: e.Port}]
 }
@@ -71,6 +82,7 @@ func TestManagerDegradesAndSwitches(t *testing.T) {
 	if m.peers[peer].active != stA {
 		t.Fatal("应先激活 A")
 	}
+	drainEvents(m)
 
 	for i := 0; i < degradeFailStreak; i++ {
 		m.applyResult(peer, stA, Result{OK: false}, nil)

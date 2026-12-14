@@ -1,4 +1,6 @@
-package store
+//go:build !mips && !mipsle && !mips64 && !mips64le
+
+package sqlite
 
 import (
 	"context"
@@ -9,6 +11,7 @@ import (
 	"testing"
 
 	"sdwan/internal/proto"
+	"sdwan/internal/store"
 )
 
 func openTemp(t *testing.T) (*sqliteStore, string) {
@@ -38,13 +41,13 @@ func nodeKey(b byte) proto.NodeKey {
 }
 
 func TestOpenRejectsBadDSN(t *testing.T) {
-	if _, err := Open(""); !errors.Is(err, ErrInvalidDSN) {
+	if _, err := Open(""); !errors.Is(err, store.ErrInvalidDSN) {
 		t.Fatalf("空 DSN err = %v", err)
 	}
-	if _, err := Open("sqlite://"); !errors.Is(err, ErrInvalidDSN) {
+	if _, err := Open("sqlite://"); !errors.Is(err, store.ErrInvalidDSN) {
 		t.Fatalf("空路径 err = %v", err)
 	}
-	if _, err := Open("postgres://localhost/sdwan"); !errors.Is(err, ErrUnsupportedDriver) {
+	if _, err := Open("postgres://localhost/sdwan"); !errors.Is(err, store.ErrUnsupportedDriver) {
 		t.Fatalf("postgres err = %v", err)
 	}
 }
@@ -72,7 +75,7 @@ func TestMigrationAndPersistence(t *testing.T) {
 
 	var vmac [16]byte
 	vmac[0] = 0xaa
-	dev := Device{NetID: 1, Key: nodeKey(7), VMAC: vmac, Addr4: "10.0.0.7", Addr6: "fd00::7", Online: true}
+	dev := store.Device{NetID: 1, Key: nodeKey(7), VMAC: vmac, Addr4: "10.0.0.7", Addr6: "fd00::7", Online: true}
 	if err := s.UpsertDevice(ctx, dev); err != nil {
 		t.Fatalf("UpsertDevice: %v", err)
 	}
@@ -125,10 +128,10 @@ func TestMigrationIsIdempotent(t *testing.T) {
 
 func TestDeviceNotFound(t *testing.T) {
 	s, _ := openTemp(t)
-	if _, err := s.DeviceByKey(context.Background(), 1, nodeKey(9)); !errors.Is(err, ErrNotFound) {
+	if _, err := s.DeviceByKey(context.Background(), 1, nodeKey(9)); !errors.Is(err, store.ErrNotFound) {
 		t.Fatalf("err = %v, want ErrNotFound", err)
 	}
-	if _, err := s.Network(context.Background(), 42); !errors.Is(err, ErrNotFound) {
+	if _, err := s.Network(context.Background(), 42); !errors.Is(err, store.ErrNotFound) {
 		t.Fatalf("network err = %v, want ErrNotFound", err)
 	}
 }
@@ -137,7 +140,7 @@ func TestUpsertDeviceUpdatesInPlace(t *testing.T) {
 	s, _ := openTemp(t)
 	ctx := context.Background()
 
-	dev := Device{NetID: 1, Key: nodeKey(3), Addr4: "10.0.0.3"}
+	dev := store.Device{NetID: 1, Key: nodeKey(3), Addr4: "10.0.0.3"}
 	if err := s.UpsertDevice(ctx, dev); err != nil {
 		t.Fatalf("insert: %v", err)
 	}
@@ -201,7 +204,7 @@ func TestConcurrentUpserts(t *testing.T) {
 			defer wg.Done()
 			for i := 0; i < perWorker; i++ {
 				key := nodeKey(byte(w*perWorker + i))
-				dev := Device{NetID: 1, Key: key, Addr4: fmt.Sprintf("10.0.1.%d", i)}
+				dev := store.Device{NetID: 1, Key: key, Addr4: fmt.Sprintf("10.0.1.%d", i)}
 				if err := s.UpsertDevice(ctx, dev); err != nil {
 					errCh <- err
 					return
@@ -228,7 +231,7 @@ func TestNetworkByName(t *testing.T) {
 	if got.ID != 1 || got.DHCPv6 != "fd00::/64" {
 		t.Fatalf("network = %+v", got)
 	}
-	if _, err := s.NetworkByName(context.Background(), "missing"); !errors.Is(err, ErrNotFound) {
+	if _, err := s.NetworkByName(context.Background(), "missing"); !errors.Is(err, store.ErrNotFound) {
 		t.Fatalf("err = %v, want ErrNotFound", err)
 	}
 }
@@ -241,7 +244,7 @@ func TestDevicesList(t *testing.T) {
 		t.Fatalf("空网络 devices = %v, err = %v", got, err)
 	}
 
-	for _, d := range []Device{
+	for _, d := range []store.Device{
 		{NetID: 1, Key: nodeKey(2), Addr4: "10.0.0.2"},
 		{NetID: 1, Key: nodeKey(1), Addr4: "10.0.0.1"},
 		{NetID: 2, Key: nodeKey(3), Addr4: "10.1.0.1"},
@@ -267,7 +270,7 @@ func TestRevokePersists(t *testing.T) {
 	s, path := openTemp(t)
 	ctx := context.Background()
 
-	dev := Device{NetID: 1, Key: nodeKey(5), Addr4: "10.0.0.5", Online: true}
+	dev := store.Device{NetID: 1, Key: nodeKey(5), Addr4: "10.0.0.5", Online: true}
 	if err := s.UpsertDevice(ctx, dev); err != nil {
 		t.Fatalf("UpsertDevice: %v", err)
 	}
@@ -277,7 +280,7 @@ func TestRevokePersists(t *testing.T) {
 	if err := s.Revoke(ctx, 1, nodeKey(5)); err != nil {
 		t.Fatalf("重复吊销应幂等: %v", err)
 	}
-	if err := s.Revoke(ctx, 1, nodeKey(6)); !errors.Is(err, ErrNotFound) {
+	if err := s.Revoke(ctx, 1, nodeKey(6)); !errors.Is(err, store.ErrNotFound) {
 		t.Fatalf("未知设备 err = %v, want ErrNotFound", err)
 	}
 

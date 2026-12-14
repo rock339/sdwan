@@ -45,10 +45,15 @@ func (t FrameType) valid() bool {
 // MarshalHeader 按 24B 格式编码外层头；载荷由调用方追加。
 // 外层头不带目的公钥，目的公钥只出现在 AAD 中（见 AAD）。
 func MarshalHeader(f Frame) ([]byte, error) {
+	return AppendHeader(make([]byte, 0, HeaderLen), f)
+}
+
+// AppendHeader 把 24B 外层头追加到 dst，供"头+密文"一次分配的热路径使用。
+func AppendHeader(dst []byte, f Frame) ([]byte, error) {
 	if !f.Type.valid() {
 		return nil, ErrBadFrameType
 	}
-	hdr := make([]byte, HeaderLen)
+	var hdr [HeaderLen]byte
 	hdr[0] = magic0
 	hdr[1] = magic1
 	hdr[offVersion] = Version
@@ -58,7 +63,7 @@ func MarshalHeader(f Frame) ([]byte, error) {
 	binary.BigEndian.PutUint16(hdr[offReserved:offKeyID], 0)
 	binary.BigEndian.PutUint64(hdr[offKeyID:offCounter], f.KeyID)
 	binary.BigEndian.PutUint64(hdr[offCounter:offCiphertext], f.Counter)
-	return hdr, nil
+	return append(dst, hdr[:]...), nil
 }
 
 // ParseHeader 只解析外层头，Frame.Payload 直接引用 wire 的密文部分，不复制。
@@ -99,10 +104,32 @@ func MarshalFrame(f Frame) ([]byte, error) {
 // AAD 返回 AEAD 附加认证数据：外层头 ‖ dst_node_pub。
 // 目的公钥参与认证，恶意中继改投密文必然解密失败。
 func AAD(header []byte, dst proto.NodeKey) []byte {
-	out := make([]byte, 0, len(header)+len(dst))
-	out = append(out, header...)
-	out = append(out, dst[:]...)
-	return out
+	return AppendAAD(make([]byte, 0, len(header)+len(dst)), header, dst)
+}
+
+// AppendAAD 把"外层头 ‖ dst_pub"追加到 dst，便于用栈上数组避免每包分配。
+func AppendAAD(dst, header []byte, dstKey proto.NodeKey) []byte {
+	dst = append(dst, header...)
+	return append(dst, dstKey[:]...)
+}
+
+// PeekType 只读外层头前 4 字节做快速分派，不校验完整头部。
+// 用于接收热路径：先判断是探测帧还是会话帧，避免重复解析。
+func PeekType(wire []byte) (FrameType, error) {
+	if len(wire) < offType+1 {
+		return 0, ErrShortFrame
+	}
+	if wire[0] != magic0 || wire[1] != magic1 {
+		return 0, ErrBadMagic
+	}
+	if wire[offVersion] != Version {
+		return 0, ErrBadVersion
+	}
+	t := FrameType(wire[offType])
+	if !t.valid() {
+		return 0, ErrBadFrameType
+	}
+	return t, nil
 }
 
 // Nonce 由计数器生成 12B nonce：前 4B 为 0，后 8B 为 big-endian counter。

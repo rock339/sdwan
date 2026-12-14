@@ -2,9 +2,6 @@
 
 package platform
 
-// NewTunProvider 返回 Linux 下的 TUN 实现（/dev/net/tun）。
-func NewTunProvider() TunProvider { panic("not implemented") }
-
 // NewRouteManager 返回 Linux 下的路由实现。
 func NewRouteManager() RouteManager { panic("not implemented") }
 

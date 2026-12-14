@@ -21,11 +21,11 @@ func testKey(seed byte) proto.NodeKey {
 	return k
 }
 
-func mustPub(t *testing.T, priv proto.NodeKey) proto.NodeKey {
-	t.Helper()
+func mustPub(tb testing.TB, priv proto.NodeKey) proto.NodeKey {
+	tb.Helper()
 	pub, err := curve25519.X25519(priv[:], curve25519.Basepoint)
 	if err != nil {
-		t.Fatalf("derive pub: %v", err)
+		tb.Fatalf("derive pub: %v", err)
 	}
 	var out proto.NodeKey
 	copy(out[:], pub)

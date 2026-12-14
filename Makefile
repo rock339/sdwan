@@ -1,12 +1,20 @@
 GO      ?= go
 BIN_DIR := bin
 
-.PHONY: all check build vet test fmt fmt-check arch lint clean
+.PHONY: all check build vet test fmt fmt-check arch lint bench budget clean
 
 all: check
 
-# check: 本地提交前的最小门禁：格式、构建、vet、依赖方向、单测。
-check: fmt-check build vet arch test
+# check: 本地提交前的最小门禁：格式、构建、vet、依赖方向、代码量预算、单测。
+check: fmt-check build vet arch budget test
+
+# bench: 可重复吞吐基准（脚本内含门槛对照，STRICT=1 时低于门槛即失败）。
+bench:
+	./scripts/bench.sh
+
+# budget: 代码量预算门禁。
+budget:
+	./scripts/check-codebudget.sh
 
 # build: 构建三个二进制到 bin/。
 build:

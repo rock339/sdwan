@@ -1,4 +1,8 @@
-package store
+//go:build !mips && !mipsle && !mips64 && !mips64le
+
+// Package sqlite 是 store 的 SQLite 后端实现。
+// 独立成子包，避免只用到 Store 接口的二进制（agent/relay）把驱动带进依赖树。
+package sqlite
 
 import (
 	"context"
@@ -8,15 +12,9 @@ import (
 	"strings"
 
 	"sdwan/internal/proto"
+	"sdwan/internal/store"
 
 	_ "modernc.org/sqlite" // 纯 Go SQLite 驱动，注册名 "sqlite"
-)
-
-// 存储层错误。
-var (
-	ErrNotFound          = errors.New("store: not found")
-	ErrInvalidDSN        = errors.New("store: invalid dsn")
-	ErrUnsupportedDriver = errors.New("store: unsupported driver")
 )
 
 // migrations 是增量迁移脚本，索引即目标版本（从 1 开始）。
@@ -66,17 +64,17 @@ type sqliteStore struct {
 // Open 按 DSN 打开存储。
 //   - "sqlite://<path>" 或裸文件路径 → SQLite；
 //   - "postgres://…" → 尚未实现（T7.2）。
-func Open(dsn string) (Store, error) {
+func Open(dsn string) (store.Store, error) {
 	if dsn == "" {
-		return nil, ErrInvalidDSN
+		return nil, store.ErrInvalidDSN
 	}
 	if strings.HasPrefix(dsn, "postgres://") || strings.HasPrefix(dsn, "postgresql://") {
-		return nil, fmt.Errorf("%w: postgres 后端见 T7.2", ErrUnsupportedDriver)
+		return nil, fmt.Errorf("%w: postgres 后端见 T7.2", store.ErrUnsupportedDriver)
 	}
 
 	path := strings.TrimPrefix(dsn, "sqlite://")
 	if path == "" {
-		return nil, ErrInvalidDSN
+		return nil, store.ErrInvalidDSN
 	}
 
 	db, err := sql.Open("sqlite", path+"?_pragma=busy_timeout(5000)&_pragma=journal_mode(WAL)&_pragma=foreign_keys(1)")
@@ -121,25 +119,25 @@ func (s *sqliteStore) migrate(ctx context.Context) error {
 	return nil
 }
 
-func (s *sqliteStore) Network(ctx context.Context, id uint32) (Network, error) {
+func (s *sqliteStore) Network(ctx context.Context, id uint32) (store.Network, error) {
 	var (
-		n   Network
+		n   store.Network
 		net int64
 	)
 	err := s.db.QueryRowContext(ctx,
 		"SELECT id, name, dhcp_v4, dhcp_v6 FROM networks WHERE id = ?", id).
 		Scan(&net, &n.Name, &n.DHCPv4, &n.DHCPv6)
 	if errors.Is(err, sql.ErrNoRows) {
-		return Network{}, ErrNotFound
+		return store.Network{}, store.ErrNotFound
 	}
 	if err != nil {
-		return Network{}, err
+		return store.Network{}, err
 	}
 	n.ID = uint32(net)
 	return n, nil
 }
 
-func (s *sqliteStore) DeviceByKey(ctx context.Context, netID uint32, key proto.NodeKey) (Device, error) {
+func (s *sqliteStore) DeviceByKey(ctx context.Context, netID uint32, key proto.NodeKey) (store.Device, error) {
 	var (
 		id, net, online int64
 		vmac            []byte
@@ -151,13 +149,13 @@ func (s *sqliteStore) DeviceByKey(ctx context.Context, netID uint32, key proto.N
 		netID, key[:]).
 		Scan(&id, &net, &nodeKey, &vmac, &addr4, &addr6, &online)
 	if errors.Is(err, sql.ErrNoRows) {
-		return Device{}, ErrNotFound
+		return store.Device{}, store.ErrNotFound
 	}
 	if err != nil {
-		return Device{}, err
+		return store.Device{}, err
 	}
 
-	var d Device
+	var d store.Device
 	d.ID = uint64(id)
 	d.NetID = uint32(net)
 	copy(d.Key[:], nodeKey)
@@ -168,7 +166,7 @@ func (s *sqliteStore) DeviceByKey(ctx context.Context, netID uint32, key proto.N
 	return d, nil
 }
 
-func (s *sqliteStore) UpsertDevice(ctx context.Context, d Device) error {
+func (s *sqliteStore) UpsertDevice(ctx context.Context, d store.Device) error {
 	online := 0
 	if d.Online {
 		online = 1
@@ -188,7 +186,7 @@ func (s *sqliteStore) UpsertDevice(ctx context.Context, d Device) error {
 	return nil
 }
 
-func (s *sqliteStore) Routes(ctx context.Context, netID uint32) ([]Route, error) {
+func (s *sqliteStore) Routes(ctx context.Context, netID uint32) ([]store.Route, error) {
 	rows, err := s.db.QueryContext(ctx,
 		"SELECT net_id, dst, via, priority FROM routes WHERE net_id = ? ORDER BY priority, dst", netID)
 	if err != nil {
@@ -196,10 +194,10 @@ func (s *sqliteStore) Routes(ctx context.Context, netID uint32) ([]Route, error)
 	}
 	defer func() { _ = rows.Close() }()
 
-	var out []Route
+	var out []store.Route
 	for rows.Next() {
 		var (
-			r    Route
+			r    store.Route
 			net  int64
 			prio int64
 		)
@@ -214,26 +212,26 @@ func (s *sqliteStore) Routes(ctx context.Context, netID uint32) ([]Route, error)
 }
 
 // NetworkByName 按网络名查找网络。
-func (s *sqliteStore) NetworkByName(ctx context.Context, name string) (Network, error) {
+func (s *sqliteStore) NetworkByName(ctx context.Context, name string) (store.Network, error) {
 	var (
-		n   Network
+		n   store.Network
 		net int64
 	)
 	err := s.db.QueryRowContext(ctx,
 		"SELECT id, name, dhcp_v4, dhcp_v6 FROM networks WHERE name = ?", name).
 		Scan(&net, &n.Name, &n.DHCPv4, &n.DHCPv6)
 	if errors.Is(err, sql.ErrNoRows) {
-		return Network{}, ErrNotFound
+		return store.Network{}, store.ErrNotFound
 	}
 	if err != nil {
-		return Network{}, err
+		return store.Network{}, err
 	}
 	n.ID = uint32(net)
 	return n, nil
 }
 
 // Devices 列出一个网络的全部设备（含已吊销），按地址排序保证输出稳定。
-func (s *sqliteStore) Devices(ctx context.Context, netID uint32) ([]Device, error) {
+func (s *sqliteStore) Devices(ctx context.Context, netID uint32) ([]store.Device, error) {
 	rows, err := s.db.QueryContext(ctx,
 		`SELECT id, net_id, node_key, vmac, addr4, addr6, online
 		 FROM devices WHERE net_id = ? ORDER BY addr4, id`, netID)
@@ -242,7 +240,7 @@ func (s *sqliteStore) Devices(ctx context.Context, netID uint32) ([]Device, erro
 	}
 	defer func() { _ = rows.Close() }()
 
-	var out []Device
+	var out []store.Device
 	for rows.Next() {
 		var (
 			id, net, online int64
@@ -252,7 +250,7 @@ func (s *sqliteStore) Devices(ctx context.Context, netID uint32) ([]Device, erro
 		if err := rows.Scan(&id, &net, &nodeKey, &vmac, &addr4, &addr6, &online); err != nil {
 			return nil, err
 		}
-		var d Device
+		var d store.Device
 		d.ID = uint64(id)
 		d.NetID = uint32(net)
 		copy(d.Key[:], nodeKey)
@@ -277,7 +275,7 @@ func (s *sqliteStore) Revoke(ctx context.Context, netID uint32, key proto.NodeKe
 		return err
 	}
 	if n == 0 {
-		return ErrNotFound
+		return store.ErrNotFound
 	}
 	return nil
 }

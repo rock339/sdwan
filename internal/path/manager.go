@@ -70,7 +70,6 @@ type manager struct {
 	mu     sync.Mutex
 	peers  map[proto.NodeKey]*peerState
 	events chan Event
-	once   sync.Once
 }
 
 // NewManager 构造路径管理器。
