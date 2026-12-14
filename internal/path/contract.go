@@ -88,9 +88,3 @@ type Manager interface {
 	Subscribe() <-chan Event
 	Run(ctx context.Context) error
 }
-
-// NewSelector 构造选路器。
-func NewSelector() Selector { panic("not implemented") }
-
-// NewManager 构造路径管理器。
-func NewManager(p Prober, s Selector, t Transport) Manager { panic("not implemented") }
