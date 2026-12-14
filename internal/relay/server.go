@@ -2,7 +2,6 @@ package relay
 
 import (
 	"context"
-	"encoding/binary"
 	"errors"
 	"net"
 	"sync"
@@ -37,7 +36,6 @@ type serverConn struct {
 	conn  net.Conn
 	node  proto.NodeKey
 	netID uint32
-	home  uint32
 
 	mu sync.Mutex
 }
@@ -132,10 +130,6 @@ func (s *server) handle(conn net.Conn) {
 			s.forward(peer, dst, frame)
 		case FramePing:
 			_ = peer.write(Frame{Type: FramePong})
-		case FrameNoteHome:
-			if len(f.Payload) == 4 {
-				peer.home = binary.BigEndian.Uint32(f.Payload)
-			}
 		case FrameClose:
 			return
 		}
@@ -188,7 +182,7 @@ func (s *server) forward(from *serverConn, dst []byte, frame []byte) {
 	s.mu.RUnlock()
 
 	if target == nil || target.netID != from.netID {
-		_ = from.write(Frame{Type: FramePeerGone, Payload: encodeNode(dst)})
+		_ = from.write(Frame{Type: FramePeerGone, Payload: append([]byte(nil), dst...)})
 		return
 	}
 
@@ -197,7 +191,7 @@ func (s *server) forward(from *serverConn, dst []byte, frame []byte) {
 		return
 	}
 	if err := target.writeRaw(data); err != nil {
-		_ = from.write(Frame{Type: FramePeerGone, Payload: encodeNode(dst)})
+		_ = from.write(Frame{Type: FramePeerGone, Payload: append([]byte(nil), dst...)})
 	}
 }
 

@@ -3,12 +3,12 @@ package control
 import (
 	"context"
 	"encoding/json"
+	"fmt"
 	"net/netip"
 	"time"
 
 	"github.com/coder/websocket"
 
-	"sdwan/internal/netmap"
 	"sdwan/internal/proto"
 	"sdwan/internal/store"
 )
@@ -21,7 +21,7 @@ func (s *server) resolveNetwork(ctx context.Context, req authRequest) (store.Net
 	if req.NetID != 0 {
 		n, err := s.deps.Store.Network(ctx, req.NetID)
 		if err != nil {
-			return store.Network{}, wrapUnknownNetwork(err)
+			return store.Network{}, fmt.Errorf("%w: %v", ErrUnknownNetwork, err)
 		}
 		return n, nil
 	}
@@ -30,7 +30,7 @@ func (s *server) resolveNetwork(ctx context.Context, req authRequest) (store.Net
 	}
 	n, err := s.deps.Store.NetworkByName(ctx, req.NetName)
 	if err != nil {
-		return store.Network{}, wrapUnknownNetwork(err)
+		return store.Network{}, fmt.Errorf("%w: %v", ErrUnknownNetwork, err)
 	}
 	return n, nil
 }
@@ -124,13 +124,10 @@ func (s *server) revocationSweep(ctx context.Context) {
 	}
 }
 
-// enforceRevocations 删除已吊销成员，向剩余连接推一条带 Removed 的增量视图，
-// 并关闭被吊销节点的连接（令牌随之停发）。
+// enforceRevocations 删除已吊销成员、断开其连接，并通过增量视图通知剩余成员。
 func (s *server) enforceRevocations(netID uint32, revoked []proto.NodeKey) {
-	var (
-		removed []proto.NodeKey
-		closing []*peerConn
-	)
+	var closing []*peerConn
+	removed := false
 
 	s.mu.Lock()
 	ns := s.nets[netID]
@@ -147,40 +144,14 @@ func (s *server) enforceRevocations(netID uint32, revoked []proto.NodeKey) {
 			closing = append(closing, pc)
 		}
 		delete(ns.members, k)
-		removed = append(removed, k)
-	}
-	if len(removed) == 0 {
-		s.mu.Unlock()
-		return
-	}
-
-	base := ns.version
-	ns.version++
-
-	type delivery struct {
-		pc  *peerConn
-		raw []byte
-	}
-	var out []delivery
-	body, err := encodeUpdate(netmap.Update{
-		Base:    base,
-		Map:     netmap.Map{Version: ns.version},
-		Removed: removed,
-	})
-	if err == nil {
-		for _, mem := range ns.members {
-			for pc := range mem.conns {
-				out = append(out, delivery{pc: pc, raw: body})
-			}
-		}
+		removed = true
 	}
 	s.mu.Unlock()
 
-	for _, d := range out {
-		go func(pc *peerConn, raw []byte) {
-			_ = pc.send(context.Background(), Frame{Type: FrameNetmap, Payload: raw})
-		}(d.pc, d.raw)
+	if !removed {
+		return
 	}
+	s.bumpAndBroadcast(netID)
 	for _, pc := range closing {
 		_ = pc.ws.Close(websocket.StatusPolicyViolation, "node revoked")
 	}
@@ -201,16 +172,6 @@ func addrsOf(d store.Device) []netip.Prefix {
 	}
 	return out
 }
-
-func wrapUnknownNetwork(err error) error {
-	return &networkError{err: err}
-}
-
-// networkError 让 ErrUnknownNetwork 可用 errors.Is 匹配，同时保留底层原因。
-type networkError struct{ err error }
-
-func (e *networkError) Error() string { return ErrUnknownNetwork.Error() + ": " + e.err.Error() }
-func (e *networkError) Unwrap() error { return ErrUnknownNetwork }
 
 // tokenRotation 周期性重签并推送中继令牌（半衰期节奏），实现令牌轮换。
 func (s *server) tokenRotation(ctx context.Context) {

@@ -117,23 +117,6 @@ func (a *agentImpl) watchTokens(ctx context.Context) {
 	}
 }
 
-// syncPaths 把当前对端表灌进选路层（静态模式与启动时机使用）。
-func (a *agentImpl) syncPaths(ctx context.Context) error {
-	a.mu.RLock()
-	peers := make([]proto.Peer, 0, len(a.peers))
-	for _, route := range a.peers {
-		peers = append(peers, route.peer)
-	}
-	a.mu.RUnlock()
-
-	for _, p := range peers {
-		if err := a.paths.UpdatePeer(ctx, p); err != nil {
-			return err
-		}
-	}
-	return nil
-}
-
 // homeRelayHosts 返回全部区域的中继候选（带区域标签）：
 // 归属区域优先由选优逻辑处理，其余区域作为降级候选。
 func (a *agentImpl) homeRelayHosts(m netmap.Map) []relayHost {

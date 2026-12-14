@@ -55,6 +55,15 @@ CREATE INDEX IF NOT EXISTS idx_routes_net ON routes (net_id);
 ALTER TABLE devices ADD COLUMN revoked INTEGER NOT NULL DEFAULT 0;
 CREATE INDEX IF NOT EXISTS idx_devices_revoked ON devices (net_id, revoked);
 `,
+	// v3：机器公钥与控制面中继区域表（持久化收口）。
+	`
+ALTER TABLE devices ADD COLUMN machine_key BLOB NOT NULL DEFAULT x'';
+CREATE TABLE IF NOT EXISTS relay_regions (
+	id    INTEGER PRIMARY KEY,
+	name  TEXT NOT NULL DEFAULT '',
+	hosts TEXT NOT NULL DEFAULT ''
+);
+`,
 }
 
 type sqliteStore struct {
@@ -143,11 +152,12 @@ func (s *sqliteStore) DeviceByKey(ctx context.Context, netID uint32, key proto.N
 		vmac            []byte
 		addr4, addr6    string
 		nodeKey         []byte
+		machine         []byte
 	)
 	err := s.db.QueryRowContext(ctx,
-		"SELECT id, net_id, node_key, vmac, addr4, addr6, online FROM devices WHERE net_id = ? AND node_key = ?",
+		"SELECT id, net_id, node_key, vmac, addr4, addr6, online, machine_key FROM devices WHERE net_id = ? AND node_key = ?",
 		netID, key[:]).
-		Scan(&id, &net, &nodeKey, &vmac, &addr4, &addr6, &online)
+		Scan(&id, &net, &nodeKey, &vmac, &addr4, &addr6, &online, &machine)
 	if errors.Is(err, sql.ErrNoRows) {
 		return store.Device{}, store.ErrNotFound
 	}
@@ -160,6 +170,7 @@ func (s *sqliteStore) DeviceByKey(ctx context.Context, netID uint32, key proto.N
 	d.NetID = uint32(net)
 	copy(d.Key[:], nodeKey)
 	copy(d.VMAC[:], vmac)
+	copy(d.MachineKey[:], machine)
 	d.Addr4 = addr4
 	d.Addr6 = addr6
 	d.Online = online != 0
@@ -174,12 +185,13 @@ func (s *sqliteStore) UpsertDevice(ctx context.Context, d store.Device) error {
 
 	var id int64
 	err := s.db.QueryRowContext(ctx,
-		`INSERT INTO devices (net_id, node_key, vmac, addr4, addr6, online)
-		 VALUES (?, ?, ?, ?, ?, ?)
+		`INSERT INTO devices (net_id, node_key, vmac, addr4, addr6, online, machine_key)
+		 VALUES (?, ?, ?, ?, ?, ?, ?)
 		 ON CONFLICT (net_id, node_key) DO UPDATE SET
-			vmac = excluded.vmac, addr4 = excluded.addr4, addr6 = excluded.addr6, online = excluded.online
+			vmac = excluded.vmac, addr4 = excluded.addr4, addr6 = excluded.addr6,
+			online = excluded.online, machine_key = excluded.machine_key
 		 RETURNING id`,
-		d.NetID, d.Key[:], d.VMAC[:], d.Addr4, d.Addr6, online).Scan(&id)
+		d.NetID, d.Key[:], d.VMAC[:], d.Addr4, d.Addr6, online, d.MachineKey[:]).Scan(&id)
 	if err != nil {
 		return err
 	}
@@ -233,7 +245,7 @@ func (s *sqliteStore) NetworkByName(ctx context.Context, name string) (store.Net
 // Devices 列出一个网络的全部设备（含已吊销），按地址排序保证输出稳定。
 func (s *sqliteStore) Devices(ctx context.Context, netID uint32) ([]store.Device, error) {
 	rows, err := s.db.QueryContext(ctx,
-		`SELECT id, net_id, node_key, vmac, addr4, addr6, online
+		`SELECT id, net_id, node_key, vmac, addr4, addr6, online, machine_key
 		 FROM devices WHERE net_id = ? ORDER BY addr4, id`, netID)
 	if err != nil {
 		return nil, err
@@ -245,9 +257,10 @@ func (s *sqliteStore) Devices(ctx context.Context, netID uint32) ([]store.Device
 		var (
 			id, net, online int64
 			nodeKey, vmac   []byte
+			machine         []byte
 			addr4, addr6    string
 		)
-		if err := rows.Scan(&id, &net, &nodeKey, &vmac, &addr4, &addr6, &online); err != nil {
+		if err := rows.Scan(&id, &net, &nodeKey, &vmac, &addr4, &addr6, &online, &machine); err != nil {
 			return nil, err
 		}
 		var d store.Device
@@ -255,6 +268,7 @@ func (s *sqliteStore) Devices(ctx context.Context, netID uint32) ([]store.Device
 		d.NetID = uint32(net)
 		copy(d.Key[:], nodeKey)
 		copy(d.VMAC[:], vmac)
+		copy(d.MachineKey[:], machine)
 		d.Addr4 = addr4
 		d.Addr6 = addr6
 		d.Online = online != 0
@@ -302,7 +316,42 @@ func (s *sqliteStore) Revoked(ctx context.Context, netID uint32) ([]proto.NodeKe
 	return out, rows.Err()
 }
 
-func (s *sqliteStore) Close() error { return s.db.Close() }
+// RelayRegions 返回持久化的中继区域表。
+func (s *sqliteStore) RelayRegions(ctx context.Context) ([]store.RelayRegion, error) {
+	rows, err := s.db.QueryContext(ctx, "SELECT id, name, hosts FROM relay_regions ORDER BY id")
+	if err != nil {
+		return nil, err
+	}
+	defer func() { _ = rows.Close() }()
 
-// DB 暴露底层连接，供同包测试与后续迁移脚本使用。
-func (s *sqliteStore) DB() *sql.DB { return s.db }
+	var out []store.RelayRegion
+	for rows.Next() {
+		var (
+			r     store.RelayRegion
+			id    int64
+			hosts string
+		)
+		if err := rows.Scan(&id, &r.Name, &hosts); err != nil {
+			return nil, err
+		}
+		r.ID = uint32(id)
+		for _, h := range strings.Split(hosts, ",") {
+			if h = strings.TrimSpace(h); h != "" {
+				r.Hosts = append(r.Hosts, h)
+			}
+		}
+		out = append(out, r)
+	}
+	return out, rows.Err()
+}
+
+// UpsertRelayRegion 写入或更新一个中继区域。
+func (s *sqliteStore) UpsertRelayRegion(ctx context.Context, r store.RelayRegion) error {
+	_, err := s.db.ExecContext(ctx,
+		`INSERT INTO relay_regions (id, name, hosts) VALUES (?, ?, ?)
+		 ON CONFLICT (id) DO UPDATE SET name = excluded.name, hosts = excluded.hosts`,
+		r.ID, r.Name, strings.Join(r.Hosts, ","))
+	return err
+}
+
+func (s *sqliteStore) Close() error { return s.db.Close() }

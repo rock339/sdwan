@@ -60,13 +60,11 @@ type peerState struct {
 	active *pathState
 
 	lastSwitch time.Time
-	switches   []time.Time
 }
 
 type manager struct {
-	prober    Prober
-	selector  Selector
-	transport Transport
+	prober   Prober
+	selector Selector
 
 	mu     sync.Mutex
 	peers  map[proto.NodeKey]*peerState
@@ -76,11 +74,10 @@ type manager struct {
 // NewManager 构造路径管理器。
 func NewManager(p Prober, s Selector, t Transport) Manager {
 	return &manager{
-		prober:    p,
-		selector:  s,
-		transport: t,
-		peers:     make(map[proto.NodeKey]*peerState),
-		events:    make(chan Event, 32),
+		prober:   p,
+		selector: s,
+		peers:    make(map[proto.NodeKey]*peerState),
+		events:   make(chan Event, 32),
 	}
 }
 
@@ -329,7 +326,7 @@ func (m *manager) evaluateLocked(ps *peerState, now time.Time) {
 	if now.Sub(active.path.Since) < minDwell || now.Sub(ps.lastSwitch) < minDwell {
 		return
 	}
-	if len(ps.switches) > 0 && now.Sub(ps.switches[len(ps.switches)-1]) < switchRateWindow {
+	if now.Sub(ps.lastSwitch) < switchRateWindow && !ps.lastSwitch.IsZero() {
 		return
 	}
 	m.activateLocked(ps, best, fmt.Sprintf("score %d > %d", best.path.Score, active.path.Score), now)
@@ -366,8 +363,6 @@ func (m *manager) activateLocked(ps *peerState, next *pathState, reason string, 
 	next.better = 0
 	ps.active = next
 	ps.lastSwitch = now
-	ps.switches = append(ps.switches, now)
-	ps.switches = pruneSwitches(ps.switches, now, switchRateWindow)
 
 	ev := Event{Peer: ps.key, From: from, To: next.path, Reason: reason, At: now}
 	select {
@@ -462,14 +457,4 @@ func lossOf(history []bool) float64 {
 		}
 	}
 	return float64(fails) / float64(len(history))
-}
-
-func pruneSwitches(in []time.Time, now time.Time, window time.Duration) []time.Time {
-	keep := in[:0]
-	for _, at := range in {
-		if now.Sub(at) < window {
-			keep = append(keep, at)
-		}
-	}
-	return keep
 }

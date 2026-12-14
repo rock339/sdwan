@@ -138,7 +138,8 @@ func (c *client) runOnce(ctx context.Context, onConnected func()) error {
 	c.setConn(conn)
 	defer c.clearConn(conn)
 
-	if err := c.sendAuth(ctx); err != nil {
+	req := newAuthRequest(c.netID, c.cfg.Network, c.machine, c.node, c.applier.Current().Version)
+	if err := c.send(ctx, Frame{Type: FrameAuth, Payload: encodeAuth(req)}); err != nil {
 		return err
 	}
 
@@ -163,11 +164,6 @@ func (c *client) runOnce(ctx context.Context, onConnected func()) error {
 			return err
 		}
 	}
-}
-
-func (c *client) sendAuth(ctx context.Context) error {
-	req := newAuthRequest(c.netID, c.cfg.Network, c.machine, c.node, c.applier.Current().Version)
-	return c.send(ctx, Frame{Type: FrameAuth, Payload: encodeAuth(req)})
 }
 
 func (c *client) handle(f Frame) error {

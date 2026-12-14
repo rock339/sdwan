@@ -23,11 +23,12 @@ import (
 
 // fakeStore 是 Store 的测试替身：只按节点公钥存设备，忽略多网络隔离。
 type fakeStore struct {
-	mu       sync.Mutex
-	networks map[uint32]store.Network
-	devices  map[proto.NodeKey]store.Device
-	revoked  map[proto.NodeKey]bool
-	routes   []store.Route
+	mu           sync.Mutex
+	networks     map[uint32]store.Network
+	devices      map[proto.NodeKey]store.Device
+	revoked      map[proto.NodeKey]bool
+	routes       []store.Route
+	relayRegions []store.RelayRegion
 }
 
 func newFakeStore() *fakeStore {
@@ -85,6 +86,25 @@ func (f *fakeStore) UpsertDevice(_ context.Context, d store.Device) error {
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	f.devices[d.Key] = d
+	return nil
+}
+
+func (f *fakeStore) RelayRegions(context.Context) ([]store.RelayRegion, error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	return append([]store.RelayRegion(nil), f.relayRegions...), nil
+}
+
+func (f *fakeStore) UpsertRelayRegion(_ context.Context, r store.RelayRegion) error {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	for i := range f.relayRegions {
+		if f.relayRegions[i].ID == r.ID {
+			f.relayRegions[i] = r
+			return nil
+		}
+	}
+	f.relayRegions = append(f.relayRegions, r)
 	return nil
 }
 
@@ -699,4 +719,64 @@ func TestNetmapIncludesSubnetRoutes(t *testing.T) {
 	if m.Routes[0].Dst.String() != "192.168.9.0/24" {
 		t.Fatalf("子网路由 = %+v", m.Routes)
 	}
+}
+
+func TestPersistedRelayRegionsPreferred(t *testing.T) {
+	e := newTestEnv(t)
+	e.store.mu.Lock()
+	e.store.relayRegions = []store.RelayRegion{{ID: 9, Name: "db", Hosts: []string{"relay.db:443"}}}
+	e.store.mu.Unlock()
+
+	c, _ := e.newClient(t, 141)
+	m := waitNetmap(t, c, 3*time.Second, func(m netmap.Map) bool {
+		return len(m.Regions) == 1 && m.Regions[0].ID == 9
+	})
+	if m.Regions[0].Hosts[0] != "relay.db:443" {
+		t.Fatalf("应使用持久化区域表: %+v", m.Regions[0])
+	}
+}
+
+func TestDeltaUpdate(t *testing.T) {
+	base := netmap.Map{
+		Version: 3,
+		Self:    netmap.Self{Key: deltaKey(1)},
+		Peers:   []proto.Peer{{Key: deltaKey(2), Addrs: []netip.Prefix{netip.MustParsePrefix("10.0.0.2/32")}}},
+	}
+
+	next := base
+	next.Version = 4
+	next.Peers = []proto.Peer{
+		{Key: deltaKey(2), Addrs: []netip.Prefix{netip.MustParsePrefix("10.0.0.2/32")}},
+		{Key: deltaKey(3), Addrs: []netip.Prefix{netip.MustParsePrefix("10.0.0.3/32")}},
+	}
+	u, full := deltaUpdate(base, next)
+	if full || u.Full || u.Base != 3 || u.Map.Version != 4 {
+		t.Fatalf("应产出增量: full=%v u=%+v", full, u)
+	}
+	if len(u.Map.Peers) != 1 || u.Map.Peers[0].Key != deltaKey(3) || len(u.Removed) != 0 {
+		t.Fatalf("增量内容错误: %+v", u)
+	}
+
+	// 删除成员 → Removed。
+	shrunk := base
+	shrunk.Version = 4
+	shrunk.Peers = nil
+	u, full = deltaUpdate(base, shrunk)
+	if full || len(u.Removed) != 1 || u.Removed[0] != deltaKey(2) {
+		t.Fatalf("删除应进入 Removed: %+v", u)
+	}
+
+	// 块级变化 → 全量。
+	blocks := base
+	blocks.Version = 4
+	blocks.Regions = []netmap.Region{{ID: 1}}
+	if _, full = deltaUpdate(base, blocks); !full {
+		t.Fatal("区域变化应退回全量")
+	}
+}
+
+func deltaKey(b byte) proto.NodeKey {
+	var k proto.NodeKey
+	k[0] = b
+	return k
 }

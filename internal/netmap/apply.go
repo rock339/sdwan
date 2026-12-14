@@ -60,7 +60,10 @@ func (a *applier) Apply(u Update) error {
 	next.Version = u.Map.Version
 
 	if u.Map.Self.Key != (proto.NodeKey{}) {
-		next.Self = copySelf(u.Map.Self)
+		self := u.Map.Self
+		self.Addrs = append([]netip.Prefix(nil), u.Map.Self.Addrs...)
+		self.Tags = append([]string(nil), u.Map.Self.Tags...)
+		next.Self = self
 	}
 	if u.Map.Filters != nil {
 		next.Filters = copyFilters(u.Map.Filters)
@@ -133,9 +136,13 @@ func removePeers(dst []proto.Peer, removed []proto.NodeKey) []proto.Peer {
 }
 
 func copyMap(in Map) Map {
+	self := in.Self
+	self.Addrs = append([]netip.Prefix(nil), in.Self.Addrs...)
+	self.Tags = append([]string(nil), in.Self.Tags...)
+
 	out := Map{
 		Version: in.Version,
-		Self:    copySelf(in.Self),
+		Self:    self,
 		DNS:     copyDNS(in.DNS),
 	}
 	out.Peers = make([]proto.Peer, 0, len(in.Peers))
@@ -145,13 +152,6 @@ func copyMap(in Map) Map {
 	out.Filters = copyFilters(in.Filters)
 	out.Regions = copyRegions(in.Regions)
 	out.Routes = append([]proto.SubnetRoute(nil), in.Routes...)
-	return out
-}
-
-func copySelf(in Self) Self {
-	out := in
-	out.Addrs = append([]netip.Prefix(nil), in.Addrs...)
-	out.Tags = append([]string(nil), in.Tags...)
 	return out
 }
 

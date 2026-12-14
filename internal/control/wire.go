@@ -51,7 +51,6 @@ const (
 const (
 	GeneralAuthError byte = 1
 	GeneralHomeRelay byte = 2
-	GeneralProbe     byte = 3
 	// GeneralRelayAdvert 由节点上报"我可作为对等中继"，携带 region。
 	GeneralRelayAdvert byte = 4
 )

@@ -6,6 +6,7 @@ import (
 	"context"
 	"fmt"
 	"os/exec"
+	"strconv"
 	"strings"
 )
 
@@ -34,24 +35,10 @@ func configureTun(ctx context.Context, name string, addrs []string, mtu int) err
 		}
 	}
 	if mtu > 0 {
-		if _, err := commandRunner(ctx, "ip", "link", "set", "dev", name, "mtu", itoa(mtu)); err != nil {
+		if _, err := commandRunner(ctx, "ip", "link", "set", "dev", name, "mtu", strconv.Itoa(mtu)); err != nil {
 			return err
 		}
 	}
 	_, err := commandRunner(ctx, "ip", "link", "set", "dev", name, "up")
 	return err
-}
-
-func itoa(v int) string {
-	if v == 0 {
-		return "0"
-	}
-	var buf [12]byte
-	i := len(buf)
-	for v > 0 {
-		i--
-		buf[i] = byte('0' + v%10)
-		v /= 10
-	}
-	return string(buf[i:])
 }

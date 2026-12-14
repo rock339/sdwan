@@ -205,12 +205,16 @@ func New(cfg Config, deps Deps) (Agent, error) {
 		if cfg.Relay != nil {
 			region = cfg.Relay.Region
 		}
+		family := proto.FamilyV4
+		if cfg.Peer.Addr.Addr().Is6() {
+			family = proto.FamilyV6
+		}
 		a.upsertPeer(proto.Peer{
 			Key:         cfg.Peer.Key,
 			RelayRegion: region,
 			Online:      true,
 			Endpoints: []proto.Endpoint{{
-				Family: endpointFamily(cfg.Peer.Addr.Addr()),
+				Family: family,
 				Addr:   cfg.Peer.Addr.Addr(),
 				Port:   cfg.Peer.Addr.Port(),
 				Kind:   proto.EndpointHost,
@@ -224,23 +228,6 @@ func New(cfg Config, deps Deps) (Agent, error) {
 		a.paths = path.NewManager(probe, path.NewSelector(), tr)
 	}
 	return a, nil
-}
-
-// SetPeerAddr 更新静态对端 UDP 地址（NAT 变化或测试互通时使用）。
-func (a *agentImpl) SetPeerAddr(addr netip.AddrPort) {
-	a.cfg.Peer.Addr = addr
-	a.tr.SetEndpoint(a.cfg.Peer.Key, addr)
-
-	a.mu.Lock()
-	if route := a.peers[a.cfg.Peer.Key]; route != nil {
-		route.endpoints = []netip.AddrPort{addr}
-	}
-	a.mu.Unlock()
-}
-
-// LocalAddr 返回本端 UDP 实际监听地址（Listen 为 :0 时用于互通）。
-func (a *agentImpl) LocalAddr() netip.AddrPort {
-	return a.conn.LocalAddr().(*net.UDPAddr).AddrPort()
 }
 
 // Run 打开 TUN 并启动收发包循环，直到 ctx 取消或出现致命错误。
@@ -262,8 +249,16 @@ func (a *agentImpl) Run(ctx context.Context) error {
 
 	defer func() { _ = a.Close() }()
 
-	if err := a.syncPaths(ctx); err != nil {
-		return err
+	a.mu.RLock()
+	peers := make([]proto.Peer, 0, len(a.peers))
+	for _, route := range a.peers {
+		peers = append(peers, route.peer)
+	}
+	a.mu.RUnlock()
+	for _, p := range peers {
+		if err := a.paths.UpdatePeer(ctx, p); err != nil {
+			return err
+		}
 	}
 
 	errCh := make(chan error, 4)
@@ -346,11 +341,4 @@ func (a *agentImpl) Close() error {
 		_ = a.conn.Close()
 	})
 	return nil
-}
-
-func endpointFamily(addr netip.Addr) proto.Family {
-	if addr.Is6() {
-		return proto.FamilyV6
-	}
-	return proto.FamilyV4
 }

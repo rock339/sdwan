@@ -77,6 +77,10 @@ type peerConn struct {
 	key     proto.NodeKey
 	machine proto.MachineKey
 	mu      sync.Mutex
+
+	// baseline 是最近一次成功下发的视图，用于计算增量。
+	baseline    netmap.Map
+	hasBaseline bool
 }
 
 // NewServer 构造协调器。Store 必填，Policy 与 Signer 可为空。
@@ -239,7 +243,7 @@ func (s *server) authenticate(ctx context.Context, ws *websocket.Conn) (*peerCon
 		return pc, store.Device{}, ErrNodeRevoked
 	}
 
-	dev, err := s.ensureDevice(ctx, netRec, req.Node)
+	dev, err := s.ensureDevice(ctx, netRec, req.Node, req.Machine)
 	if err != nil {
 		return pc, store.Device{}, err
 	}
@@ -258,20 +262,21 @@ func (s *server) authenticate(ctx context.Context, ws *websocket.Conn) (*peerCon
 }
 
 // ensureDevice 查找或创建成员设备；新设备从网络地址池分配地址。
-func (s *server) ensureDevice(ctx context.Context, netRec store.Network, key proto.NodeKey) (store.Device, error) {
+func (s *server) ensureDevice(ctx context.Context, netRec store.Network, key proto.NodeKey, machine proto.MachineKey) (store.Device, error) {
 	// 先回填成员，保证重启后地址分配避开已持久化的地址。
 	s.ensureNet(ctx, netRec.ID)
 
 	dev, err := s.deps.Store.DeviceByKey(ctx, netRec.ID, key)
 	if err == nil {
 		dev.Online = true
+		dev.MachineKey = machine
 		if upsertErr := s.deps.Store.UpsertDevice(ctx, dev); upsertErr != nil {
 			return store.Device{}, upsertErr
 		}
 		return dev, nil
 	}
 
-	dev = store.Device{NetID: netRec.ID, Key: key, Online: true}
+	dev = store.Device{NetID: netRec.ID, Key: key, MachineKey: machine, Online: true}
 
 	if netRec.DHCPv4 != "" {
 		addr, allocErr := s.allocate(netRec.ID, netRec.DHCPv4)
@@ -344,14 +349,8 @@ func (s *server) attach(ctx context.Context, pc *peerConn, dev store.Device) err
 	m.conns[pc] = struct{}{}
 	m.machine = pc.machine
 	ns.version++
-	update := netmap.Update{Full: true, Map: s.buildMapLocked(ctx, ns, pc.key)}
 	s.mu.Unlock()
-
-	body, err := encodeUpdate(update)
-	if err != nil {
-		return err
-	}
-	return pc.send(ctx, Frame{Type: FrameNetmap, Payload: body})
+	return nil
 }
 
 // detach 断开连接；成员仍有其他连接时保持在线。
@@ -498,7 +497,11 @@ func (s *server) buildMapLocked(ctx context.Context, ns *netState, self proto.No
 	if s.deps.Policy != nil {
 		m.Filters, _ = s.deps.Policy.Rules(ns.id)
 	}
-	if len(s.deps.Relays) > 0 {
+	if regions, err := s.deps.Store.RelayRegions(ctx); err == nil && len(regions) > 0 {
+		for _, r := range regions {
+			m.Regions = append(m.Regions, netmap.Region{ID: r.ID, Name: r.Name, Hosts: r.Hosts})
+		}
+	} else if len(s.deps.Relays) > 0 {
 		m.Regions = append([]netmap.Region(nil), s.deps.Relays...)
 	}
 
@@ -511,24 +514,18 @@ func (s *server) buildMapLocked(ctx context.Context, ns *netState, self proto.No
 			}
 			route := proto.SubnetRoute{Dst: prefix}
 			if via, parseErr := netip.ParseAddr(r.Via); parseErr == nil {
-				route.Next = lookupMemberLocked(ns, via)
+				for key, mem := range ns.members {
+					for _, p := range mem.addrs {
+						if p.Addr() == via {
+							route.Next = key
+						}
+					}
+				}
 			}
 			m.Routes = append(m.Routes, route)
 		}
 	}
 	return m
-}
-
-// lookupMemberLocked 把虚拟 IP 映射回成员公钥。
-func lookupMemberLocked(ns *netState, addr netip.Addr) proto.NodeKey {
-	for key, mem := range ns.members {
-		for _, p := range mem.addrs {
-			if p.Addr() == addr {
-				return key
-			}
-		}
-	}
-	return proto.NodeKey{}
 }
 
 // bumpAndBroadcast 递增版本并向该网络的所有连接推送全量视图。
@@ -548,11 +545,17 @@ func (s *server) bumpAndBroadcast(netID uint32) {
 	ns.version++
 	var out []delivery
 	for key, mem := range ns.members {
-		body, err := encodeUpdate(netmap.Update{Full: true, Map: s.buildMapLocked(context.Background(), ns, key)})
-		if err != nil {
-			continue
-		}
+		next := s.buildMapLocked(context.Background(), ns, key)
 		for pc := range mem.conns {
+			u := netmap.Update{Full: true, Map: next}
+			if pc.hasBaseline && pc.baseline.Version+1 == ns.version {
+				u, _ = deltaUpdate(pc.baseline, next)
+			}
+			pc.baseline, pc.hasBaseline = next, true
+			body, err := encodeUpdate(u)
+			if err != nil {
+				continue
+			}
 			out = append(out, delivery{pc: pc, raw: body})
 		}
 	}

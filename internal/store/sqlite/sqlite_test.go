@@ -4,6 +4,7 @@ package sqlite
 
 import (
 	"context"
+	"database/sql"
 	"errors"
 	"fmt"
 	"path/filepath"
@@ -13,6 +14,8 @@ import (
 	"sdwan/internal/proto"
 	"sdwan/internal/store"
 )
+
+func (s *sqliteStore) DB() *sql.DB { return s.db }
 
 func openTemp(t *testing.T) (*sqliteStore, string) {
 	t.Helper()
@@ -302,5 +305,43 @@ func TestRevokePersists(t *testing.T) {
 	again, err := s2.(*sqliteStore).Revoked(ctx, 1)
 	if err != nil || len(again) != 1 {
 		t.Fatalf("重开后 revoked = %v, err = %v", again, err)
+	}
+}
+
+func TestMachineKeyAndRelayRegionsPersist(t *testing.T) {
+	s, path := openTemp(t)
+	ctx := context.Background()
+
+	mk := proto.MachineKey{1, 2, 3}
+	dev := store.Device{NetID: 1, Key: nodeKey(11), Addr4: "10.0.0.11", MachineKey: mk}
+	if err := s.UpsertDevice(ctx, dev); err != nil {
+		t.Fatalf("UpsertDevice: %v", err)
+	}
+	got, err := s.DeviceByKey(ctx, 1, nodeKey(11))
+	if err != nil {
+		t.Fatalf("DeviceByKey: %v", err)
+	}
+	if got.MachineKey != mk {
+		t.Fatalf("machine key 未持久化: %x", got.MachineKey[:3])
+	}
+
+	region := store.RelayRegion{ID: 7, Name: "cn", Hosts: []string{"a:443", "b:443"}}
+	if err := s.UpsertRelayRegion(ctx, region); err != nil {
+		t.Fatalf("UpsertRelayRegion: %v", err)
+	}
+	_ = s.Close()
+
+	s2, err := Open(path)
+	if err != nil {
+		t.Fatalf("reopen: %v", err)
+	}
+	defer func() { _ = s2.Close() }()
+
+	regions, err := s2.(*sqliteStore).RelayRegions(ctx)
+	if err != nil {
+		t.Fatalf("RelayRegions: %v", err)
+	}
+	if len(regions) != 1 || regions[0].ID != 7 || len(regions[0].Hosts) != 2 {
+		t.Fatalf("regions = %+v", regions)
 	}
 }

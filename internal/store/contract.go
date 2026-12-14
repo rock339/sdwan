@@ -18,13 +18,15 @@ type Network struct {
 
 // Device 是一个成员设备的持久化记录。
 type Device struct {
-	ID     uint64
-	NetID  uint32
-	Key    proto.NodeKey
-	VMAC   [16]byte
-	Addr4  string
-	Addr6  string
-	Online bool
+	ID    uint64
+	NetID uint32
+	Key   proto.NodeKey
+	VMAC  [16]byte
+	// MachineKey 是设备机器公钥（Ed25519），用于签名认证与吊销追溯。
+	MachineKey proto.MachineKey
+	Addr4      string
+	Addr6      string
+	Online     bool
 }
 
 // 存储层错误。
@@ -42,6 +44,13 @@ type Route struct {
 	Priority int
 }
 
+// RelayRegion 是持久化的中继区域表条目。
+type RelayRegion struct {
+	ID    uint32
+	Name  string
+	Hosts []string
+}
+
 // Store 是存储契约；一个 DSN 只允许一个写进程。
 // 本次为 T2.4/T7.3 补齐"按名查网络"与"成员列举"两项能力（均为新增方法）。
 type Store interface {
@@ -52,6 +61,8 @@ type Store interface {
 	Devices(ctx context.Context, netID uint32) ([]Device, error)
 	UpsertDevice(ctx context.Context, d Device) error
 	Routes(ctx context.Context, netID uint32) ([]Route, error)
+	RelayRegions(ctx context.Context) ([]RelayRegion, error)
+	UpsertRelayRegion(ctx context.Context, r RelayRegion) error
 	Close() error
 }
 

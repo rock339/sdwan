@@ -24,8 +24,21 @@ func (a *agentImpl) reconcileSelf(ctx context.Context, m netmap.Map) {
 
 // reconcileAddrs 以"先加后删"的方式对齐地址；成功后记录新状态。
 func (a *agentImpl) reconcileAddrs(ctx context.Context, want []netip.Prefix) error {
-	if prefixSetEqual(a.lastAddrs, want) {
-		return nil
+	if len(a.lastAddrs) == len(want) {
+		seen := make(map[netip.Prefix]struct{}, len(want))
+		for _, p := range a.lastAddrs {
+			seen[p] = struct{}{}
+		}
+		same := true
+		for _, p := range want {
+			if _, ok := seen[p]; !ok {
+				same = false
+				break
+			}
+		}
+		if same {
+			return nil
+		}
 	}
 	if err := a.addrMgr.SetAddrs(ctx, a.iface, want); err != nil {
 		return err
@@ -106,20 +119,4 @@ func routeIn(list []platform.Route, r platform.Route) bool {
 		}
 	}
 	return false
-}
-
-func prefixSetEqual(a, b []netip.Prefix) bool {
-	if len(a) != len(b) {
-		return false
-	}
-	seen := make(map[netip.Prefix]struct{}, len(a))
-	for _, p := range a {
-		seen[p] = struct{}{}
-	}
-	for _, p := range b {
-		if _, ok := seen[p]; !ok {
-			return false
-		}
-	}
-	return true
 }

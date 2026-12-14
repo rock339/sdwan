@@ -398,20 +398,6 @@ func (t switchTransport) Send(ctx context.Context, peer proto.NodeKey, frame []b
 
 func (a *agentImpl) switchTransport() switchTransport { return switchTransport{a: a} }
 
-// relayUp 报告是否有任意中继连接可用。
-func (a *agentImpl) relayUp() bool {
-	a.mu.RLock()
-	defer a.mu.RUnlock()
-	for _, pool := range a.pools {
-		for _, link := range pool.links {
-			if link.up.Load() {
-				return true
-			}
-		}
-	}
-	return false
-}
-
 func (a *agentImpl) sleep(ctx context.Context, d time.Duration) bool {
 	timer := time.NewTimer(d)
 	defer timer.Stop()

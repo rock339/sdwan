@@ -33,23 +33,27 @@
 | 包 | 预算 | 当前 |
 | --- | --- | --- |
 | `internal/tunnel` | 1200 | 1081 |
-| `internal/control` | 1450 | 1329 |
+| `internal/control` | 1450 | 1338 |
 | `internal/path` | 700 | 650 |
-| `internal/agent` | 1200 | 1179 |
-| `internal/store`（含 `sqlite` 子包） | 400 | 307 |
-| `internal/platform` | 500 | 423 |
+| `internal/agent` | 1200 | 1145 |
+| `internal/store`（含 `sqlite` 子包） | 400 | 360 |
+| `internal/platform` | 500 | 411 |
 | `internal/netmap` | 260 | 193 |
 | `internal/token` | 120 | 83 |
-| `internal/relay` | 520 | 459 |
-| `internal/proto` | 80 | 67 |
+| `internal/relay` | 520 | 452 |
+| `internal/proto` | 80 | 71 |
 | `internal/acl` | 60 | 17 |
 | `internal/dns` | 60 | 25 |
 | `internal/compat` | 40 | 10 |
 | `internal/control/policy` | 40 | 3 |
 | `cmd/*`（各） | 60 | 20–25 |
-| **合计** | **6400** | **5900** |
+| **合计** | **6400** | **5895** |
 
-本轮（地址/路由热应用 + 中继 RTT 选优与故障切换）上调 `agent`（1000→1200）、`platform`（420→500）
+本轮（收口：持久化 + 增量 netmap + 精简）新增持久化与增量下发后，通过去重（撤销推送复用广播）、
+移除未使用字段/函数（`transport`、`switches`、`itoa`、`networkError`、`encodeNode`、`lookupMemberLocked`）、
+把测试专用方法移入 `_test.go`，合计从 5900 降到 **5895**，未上调任何预算。
+
+上一轮（地址/路由热应用 + 中继 RTT 选优与故障切换）上调 `agent`（1000→1200）、`platform`（420→500）
 与合计（6000→6400）：新增 platform 的地址增删与回滚（+72 行）、agent 的 netmap 自配置协调器（+110 行）、
 中继候选池与 RTT 选优/故障切换（+80 行）。
 

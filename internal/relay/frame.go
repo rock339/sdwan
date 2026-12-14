@@ -72,6 +72,3 @@ func appendEnvelopeFrame(typ FrameType, key, frame []byte) ([]byte, error) {
 	copy(out[frameHeaderLen+keyLen:], frame)
 	return out, nil
 }
-
-// encodeNode 编码单节点公钥帧体（PeerGone/PeerPresent）。
-func encodeNode(node []byte) []byte { return append([]byte(nil), node...) }
