@@ -117,6 +117,16 @@ sudo ./bin/agent -listen 0.0.0.0:41641 -control wss://control.example \
 - 直连不通时先走对等中继/归属中继（“先通再优化”）；区域全挂则按 RTT 切最近区域（60s 抖动上限）。
 - 需要 root（或 `CAP_NET_ADMIN`）与 `/dev/net/tun`。
 
+## 版本与发布
+
+三个二进制都支持 `-version`（构建期由 `-ldflags -X` 注入）：
+
+```bash
+./bin/agent -version        # 例：df3676c-dirty (df3676c, 2026-12-14T16:38:32Z)
+./scripts/release.sh        # dist/sdwan-<version>/ 与 SHA256SUMS
+./scripts/package-openwrt.sh  # 用 release 产物组装 ipk（需 OpenWrt SDK/真机验证）
+```
+
 ## 一键 demo 与验证脚本
 
 | 脚本 | 权限 | 内容 |

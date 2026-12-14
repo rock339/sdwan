@@ -11,11 +11,19 @@ import (
 	"os/signal"
 	"syscall"
 
+	"sdwan/internal/version"
+
 	"sdwan/internal/relay"
 	"sdwan/internal/token"
 )
 
 func main() {
+	for _, arg := range os.Args[1:] {
+		if arg == "-version" {
+			log.Print(version.String())
+			return
+		}
+	}
 	cfg, err := loadConfig(os.Args[1:])
 	if err != nil {
 		log.Fatal(err)

@@ -123,10 +123,10 @@ func (s *server) handle(conn net.Conn) {
 		}
 		switch f.Type {
 		case FrameSend, FrameForward:
-			dst, frame, err := decodeEnvelope(f.Payload)
-			if err != nil {
+			if len(f.Payload) < keyLen {
 				return
 			}
+			dst, frame := f.Payload[:keyLen], f.Payload[keyLen:]
 			s.forward(peer, dst, frame)
 		case FramePing:
 			_ = peer.write(Frame{Type: FramePong})

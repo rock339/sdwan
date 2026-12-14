@@ -102,10 +102,10 @@ func (c *client) Recv(ctx context.Context) (proto.NodeKey, []byte, error) {
 
 		switch f.Type {
 		case FrameRecv:
-			src, frame, err := decodeEnvelope(f.Payload)
-			if err != nil {
-				return proto.NodeKey{}, nil, err
+			if len(f.Payload) < keyLen {
+				return proto.NodeKey{}, nil, ErrShortFrame
 			}
+			src, frame := f.Payload[:keyLen], f.Payload[keyLen:]
 			var key proto.NodeKey
 			copy(key[:], src)
 			return key, frame, nil

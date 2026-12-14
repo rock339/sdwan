@@ -11,6 +11,8 @@ import (
 	"os/signal"
 	"syscall"
 
+	"sdwan/internal/version"
+
 	"golang.org/x/crypto/curve25519"
 
 	"sdwan/internal/agent"
@@ -20,6 +22,12 @@ import (
 )
 
 func main() {
+	for _, arg := range os.Args[1:] {
+		if arg == "-version" {
+			log.Print(version.String())
+			return
+		}
+	}
 	cfg, err := loadConfig(os.Args[1:])
 	if err != nil {
 		log.Fatal(err)

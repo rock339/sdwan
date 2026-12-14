@@ -40,18 +40,21 @@
 | `internal/platform` | 500 | 403 |
 | `internal/netmap` | 260 | 193 |
 | `internal/token` | 120 | 83 |
-| `internal/relay` | 520 | 452 |
+| `internal/relay` | 520 | 446 |
 | `internal/proto` | 80 | 75 |
 | `internal/acl` | 160 | 126 |
 | `internal/dns` | 120 | 93 |
 | `internal/compat` | 40 | 10 |
 | `internal/control/policy` | 40 | 3 |
-| `cmd/agent` | 150 | 136 |
+| `cmd/agent` | 150 | 139 |
 | `cmd/control` | 130 | 118 |
 | `cmd/relay` | 90 | 75 |
-| **合计** | **6700** | **6670** |
+| **合计** | **6700** | **6688** |
 
-本轮（路径遥测 + REST 认证）新增 agent 侧路径上报（约 30 行）、control 遥测仓库与
+本轮（发布与 OpenWrt 收口）新增 `internal/version` 与三个 `-version` 入口（约 18 行），
+先精简 relay 信封解析 6 行（内联到收发两处），合计 6688/6700（余 12）。
+
+上一轮（路径遥测 + REST 认证）新增 agent 侧路径上报（约 30 行）、control 遥测仓库与
 `/devices` 路径字段（约 45 行）、管理 REST 常量时间令牌认证（约 25 行）；先精简旧代码约 24 行
 （重复 DNS 记录拷贝、`netQuery`、MSS 规则拼装、设备构造等），合计预算 6620→**6700**（余 30），
 `control` 单项 1550→1650。

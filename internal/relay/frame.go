@@ -48,14 +48,6 @@ func readFrame(r io.Reader) (Frame, error) {
 	return Frame{Type: FrameType(hdr[0]), Payload: payload}, nil
 }
 
-// decodeEnvelope 解析 Send/Forward 体。
-func decodeEnvelope(payload []byte) ([]byte, []byte, error) {
-	if len(payload) < keyLen {
-		return nil, nil, ErrShortFrame
-	}
-	return payload[:keyLen], payload[keyLen:], nil
-}
-
 // appendEnvelopeFrame 一次分配编码"帧头 + 公钥 + 隧道帧"，
 // 用于 Send/Forward/Recv 热路径，避免二次拷贝。
 func appendEnvelopeFrame(typ FrameType, key, frame []byte) ([]byte, error) {
