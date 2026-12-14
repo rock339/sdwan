@@ -157,7 +157,17 @@ config sdwan 'main'
 > `clients/openwrt/Makefile`、ipk 组装与 `opkg install` 未实测；`scripts/package-openwrt.sh`
 > 在没有 `ar` 时会退化为 tar.gz 形式的 `.ipk`（opkg 可能不接受）。需在 SDK 或真机上验证。
 
-## 四、验证脚本
+## 四、Docker 一键 demo
+
+```bash
+cd deploy/docker && ./demo.sh
+```
+
+compose 内自举网络与区域，起 control + relay + agent-a/agent-b（`NET_ADMIN` + `/dev/net/tun`），
+等待两节点在线后自动执行 A ping B 并打印 agent 指标。指标端点与结构化日志见
+[docs/cli.md](docs/cli.md)；真机验证清单见 [docs/runbook.md](docs/runbook.md)。
+
+## 五、验证脚本
 
 | 脚本 | 权限 | 内容 |
 | --- | --- | --- |
@@ -166,7 +176,7 @@ config sdwan 'main'
 | `scripts/release.sh` | 普通用户 | 发布包 + SHA256SUMS |
 | `scripts/package-openwrt.sh` | 普通用户 | 用发布产物组装 ipk |
 
-## 五、已知限制
+## 六、已知限制
 
 - Windows 无平台实现；macOS/iOS/Android 仅有接口桩，未接系统隧道。
 - 控制面为单实例 SQLite；多副本需要 PostgreSQL（T7.2）与成员表列举。

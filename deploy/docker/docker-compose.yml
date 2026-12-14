@@ -1,0 +1,101 @@
+# 一键两节点 demo：control + relay + agent-a + agent-b。
+# 依赖：Docker 20.10+；宿主需存在 /dev/net/tun 且允许容器 NET_ADMIN。
+name: sdwan-demo
+
+x-agent-common: &agent-common
+  build:
+    context: ../..
+    dockerfile: deploy/docker/Dockerfile
+  cap_add: [NET_ADMIN]
+  devices: ["/dev/net/tun:/dev/net/tun"]
+  depends_on:
+    bootstrap:
+      condition: service_completed_successfully
+  restart: on-failure
+
+services:
+  control:
+    build:
+      context: ../..
+      dockerfile: deploy/docker/Dockerfile
+    command:
+      - /usr/local/bin/control
+      - -listen=0.0.0.0:8443
+      - -admin-listen=0.0.0.0:8080
+      - -admin-token=demo-token
+      - -storage=/data/sdwan.db
+      - -token-key=/data/token.key
+      - -web-root=/usr/local/share/sdwan/web
+    volumes:
+      - control-data:/data
+    healthcheck:
+      test: ["CMD", "curl", "-fsS", "http://127.0.0.1:8080/metrics"]
+      interval: 2s
+      timeout: 2s
+      retries: 30
+
+  relay:
+    build:
+      context: ../..
+      dockerfile: deploy/docker/Dockerfile
+    command:
+      - /usr/local/bin/relay
+      - -listen=0.0.0.0:443
+      - -region=1
+      - -token-pub=/data/token.key.pub
+    volumes:
+      - control-data:/data
+    depends_on:
+      control:
+        condition: service_healthy
+
+  # 一次性任务：等 control 就绪后写入区域表（compose 内自举）。
+  bootstrap:
+    image: curlimages/curl:8.8.0
+    depends_on:
+      control:
+        condition: service_healthy
+    entrypoint: ["/bin/sh", "-c"]
+    command:
+      - |
+        set -e
+        curl -fsS -X PUT -H 'Authorization: Bearer demo-token' -H 'Content-Type: application/json' \
+          -d '{"id":1,"name":"home","hosts":["relay:443"]}' http://control:8080/relay-regions
+        echo "relay region bootstrapped"
+
+  agent-a:
+    <<: *agent-common
+    command:
+      - /usr/local/bin/agent
+      - -listen=0.0.0.0:41641
+      - -control=ws://control:8443
+      - -network=1
+      - -tun=sdwan0
+      - -relay-region=1
+      - -machine-key=/etc/sdwan/machine.key
+      - -node-key=/etc/sdwan/node.key
+      - -dns-hosts=/tmp/sdwan-hosts
+      - -metrics-listen=0.0.0.0:9101
+    volumes:
+      - agent-a-data:/etc/sdwan
+
+  agent-b:
+    <<: *agent-common
+    command:
+      - /usr/local/bin/agent
+      - -listen=0.0.0.0:41641
+      - -control=ws://control:8443
+      - -network=1
+      - -tun=sdwan0
+      - -relay-region=1
+      - -machine-key=/etc/sdwan/machine.key
+      - -node-key=/etc/sdwan/node.key
+      - -dns-hosts=/tmp/sdwan-hosts
+      - -metrics-listen=0.0.0.0:9102
+    volumes:
+      - agent-b-data:/etc/sdwan
+
+volumes:
+  control-data:
+  agent-a-data:
+  agent-b-data:

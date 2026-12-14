@@ -104,6 +104,8 @@ curl -H 'Authorization: Bearer s3cret' http://127.0.0.1:8080/devices?net=1
 | `-mtu` | `1240` | 内层 MTU（外层 1280） |
 | `-relay-region` | `1` | 归属中继区域编号 |
 | `-dns-hosts` | 空 | 把虚拟域名写成 hosts 片段；交给 systemd-resolved（/etc/hosts）或 dnsmasq（addn-hosts）加载 |
+| `-metrics-listen` | 空 | Prometheus `/metrics` 监听地址（如 `0.0.0.0:9101`） |
+| `-log-level` | `info` | 日志级别：debug/info/warn/error（起对 control/relay 同样生效） |
 
 ```bash
 sudo ./bin/agent -listen 0.0.0.0:41641 -control wss://control.example \
@@ -126,6 +128,16 @@ sudo ./bin/agent -listen 0.0.0.0:41641 -control wss://control.example \
 ./scripts/release.sh        # dist/sdwan-<version>/ 与 SHA256SUMS
 ./scripts/package-openwrt.sh  # 用 release 产物组装 ipk（需 OpenWrt SDK/真机验证）
 ```
+
+## 指标与日志
+
+- `control` 在管理端口暴露 `/metrics`（无需令牌），含设备在线数、中继区域、ACL/DNS 条目、路径类型分布。
+- `agent` 用 `-metrics-listen` 暴露对端数、生效路径数、隧道会话数、ACL 允许/拒绝计数。
+- 三个二进制统一结构化日志（slog text）：`time/level/msg` + 业务字段，级别由 `-log-level` 控制。
+
+`deploy/docker/docker-compose.yml` 提供一键两节点 demo（control + relay + 两个 agent，
+`NET_ADMIN` 与 `/dev/net/tun`，compose 内自举网络与区域），见 `deploy/docker/demo.sh`。
+真机验证步骤见 [runbook.md](runbook.md)。
 
 ## 一键 demo 与验证脚本
 

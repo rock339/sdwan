@@ -946,3 +946,30 @@ func TestAdminDevicesPathStatus(t *testing.T) {
 		t.Fatalf("path = %+v", out)
 	}
 }
+
+func TestAdminMetrics(t *testing.T) {
+	fs := newFakeStore()
+	if err := fs.UpsertDevice(context.Background(), store.Device{NetID: 1, Key: deltaKey(3), Addr4: "10.0.0.3", Online: true}); err != nil {
+		t.Fatalf("seed: %v", err)
+	}
+	policy := NewPolicyStore()
+	policy.SetACL(1, []proto.FilterRule{{Src: netip.MustParsePrefix("10.0.0.0/24")}})
+	policy.SetPath(1, deltaKey(3), PathStatus{Kind: 1, RTTms: 9})
+
+	srv := httptest.NewServer(NewAdminHandler(fs, policy, "", ""))
+	defer srv.Close()
+
+	resp, err := http.Get(srv.URL + "/metrics")
+	if err != nil {
+		t.Fatalf("GET: %v", err)
+	}
+	defer func() { _ = resp.Body.Close() }()
+	body := make([]byte, 4096)
+	n, _ := resp.Body.Read(body)
+	text := string(body[:n])
+	for _, want := range []string{"sdwan_devices_total 1", "sdwan_devices_online 1", "sdwan_acl_rules 1", "sdwan_paths_kind_1 1"} {
+		if !strings.Contains(text, want) {
+			t.Fatalf("缺少 %q:\n%s", want, text)
+		}
+	}
+}

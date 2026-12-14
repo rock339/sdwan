@@ -8,6 +8,7 @@ cd "$(dirname "$0")/.."
 allowed_deps() {
 	case "$1" in
 	sdwan/internal/proto) echo "" ;;
+	sdwan/internal/metrics) echo "" ;;
 	sdwan/internal/platform) echo "sdwan/internal/proto" ;;
 	sdwan/internal/tunnel) echo "sdwan/internal/proto" ;;
 	sdwan/internal/path) echo "sdwan/internal/proto" ;;
@@ -18,11 +19,11 @@ allowed_deps() {
 	sdwan/internal/token) echo "sdwan/internal/proto" ;;
 	sdwan/internal/store) echo "sdwan/internal/proto" ;;
 	sdwan/internal/store/sqlite) echo "sdwan/internal/proto sdwan/internal/store" ;;
-	sdwan/internal/control) echo "sdwan/internal/proto sdwan/internal/netmap sdwan/internal/store sdwan/internal/token" ;;
+	sdwan/internal/control) echo "sdwan/internal/proto sdwan/internal/netmap sdwan/internal/store sdwan/internal/token sdwan/internal/metrics" ;;
 	sdwan/internal/control/policy) echo "sdwan/internal/proto" ;;
 	sdwan/internal/compat) echo "sdwan/internal/proto" ;;
 	sdwan/internal/agent)
-		echo "sdwan/internal/proto sdwan/internal/platform sdwan/internal/tunnel sdwan/internal/path sdwan/internal/netmap sdwan/internal/acl sdwan/internal/dns sdwan/internal/control sdwan/internal/control/policy sdwan/internal/relay sdwan/internal/token sdwan/internal/store"
+		echo "sdwan/internal/proto sdwan/internal/platform sdwan/internal/tunnel sdwan/internal/path sdwan/internal/netmap sdwan/internal/acl sdwan/internal/dns sdwan/internal/control sdwan/internal/control/policy sdwan/internal/relay sdwan/internal/token sdwan/internal/store sdwan/internal/metrics"
 		;;
 	*)
 		# 未登记的 internal 包默认只允许依赖 proto，新增依赖前先在此登记。

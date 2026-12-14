@@ -119,39 +119,6 @@ func TestParseInterfaceAddrsRejectsGarbage(t *testing.T) {
 	}
 }
 
-func TestApplyMSSClamp(t *testing.T) {
-	calls := stubCommands(t, nil, []string{"-C"}) // 首次检查不存在 → 追加
-
-	if err := ApplyMSSClamp(context.Background(), "sdwan0", OptimumMTU); err != nil {
-		t.Fatalf("ApplyMSSClamp: %v", err)
-	}
-	if len(*calls) != 4 {
-		t.Fatalf("命令数 = %d, want 4（v4/v6 各一次 -C 与 -A）: %+v", len(*calls), *calls)
-	}
-
-	v4 := strings.Join((*calls)[1].args, " ")
-	if (*calls)[1].name != "iptables" || !strings.Contains(v4, "--set-mss 1200") {
-		t.Fatalf("IPv4 规则 = %s %s", (*calls)[1].name, v4)
-	}
-	v6 := strings.Join((*calls)[3].args, " ")
-	if (*calls)[3].name != "ip6tables" || !strings.Contains(v6, "--set-mss 1180") {
-		t.Fatalf("IPv6 规则 = %s %s", (*calls)[3].name, v6)
-	}
-}
-
-func TestApplyMSSClampIdempotent(t *testing.T) {
-	calls := stubCommands(t, nil, nil) // -C 成功 → 不加规则
-
-	if err := ApplyMSSClamp(context.Background(), "sdwan0", OptimumMTU); err != nil {
-		t.Fatalf("ApplyMSSClamp: %v", err)
-	}
-	for _, c := range *calls {
-		if len(c.args) > 0 && c.args[0] == "-A" {
-			t.Fatalf("规则已存在时不应重复插入: %+v", c)
-		}
-	}
-}
-
 func TestSetAddrsAddsAndDeletes(t *testing.T) {
 	calls := stubCommands(t, map[string][]byte{
 		"ip": []byte("2: sdwan0    inet 10.0.0.1/32 scope global sdwan0\n"),

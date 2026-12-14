@@ -4,15 +4,17 @@ import "flag"
 
 // Config 是 agent 进程的启动配置。
 type Config struct {
-	Listen      string
-	ControlURL  string
-	Network     string
-	MachineKey  string
-	NodeKey     string
-	Tun         string
-	MTU         int
-	RelayRegion uint
-	DNSHosts    string
+	Listen        string
+	ControlURL    string
+	Network       string
+	MachineKey    string
+	NodeKey       string
+	Tun           string
+	MTU           int
+	RelayRegion   uint
+	DNSHosts      string
+	MetricsListen string
+	LogLevel      string
 }
 
 func loadConfig(args []string) (Config, error) {
@@ -27,6 +29,9 @@ func loadConfig(args []string) (Config, error) {
 	fs.IntVar(&cfg.MTU, "mtu", 1240, "内层 MTU")
 	fs.UintVar(&cfg.RelayRegion, "relay-region", 1, "归属中继区域编号")
 	fs.StringVar(&cfg.DNSHosts, "dns-hosts", "", "把虚拟域名写成 hosts 片段（供 systemd-resolved/dnsmasq 加载）")
+	fs.StringVar(&cfg.MetricsListen, "metrics-listen", "", "Prometheus /metrics 监听地址（空表示关闭）")
+	fs.StringVar(&cfg.LogLevel, "log-level", "info", "日志级别：debug/info/warn/error")
+
 	if err := fs.Parse(args); err != nil {
 		return Config{}, err
 	}

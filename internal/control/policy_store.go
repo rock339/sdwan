@@ -79,3 +79,14 @@ func (p *PolicyStore) PathStatus(netID uint32, node proto.NodeKey) PathStatus {
 	defer p.mu.RUnlock()
 	return p.path[netID][node]
 }
+
+// PathKinds 返回某网络按路径类型统计的节点数。
+func (p *PolicyStore) PathKinds(netID uint32) map[uint8]int {
+	p.mu.RLock()
+	defer p.mu.RUnlock()
+	out := make(map[uint8]int)
+	for _, st := range p.path[netID] {
+		out[st.Kind]++
+	}
+	return out
+}

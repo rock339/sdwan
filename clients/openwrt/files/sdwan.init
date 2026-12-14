@@ -26,6 +26,8 @@ start_service() {
 	config_get tls_cert main tls_cert
 	config_get tls_key main tls_key
 
+	# 内层 MSS 钳制：按 IPv6 安全值（1240-60=1180）统一设置。
+	/usr/lib/sdwan/nft.sh mss "$tun" 1180
 	[ -n "$dns_domain" ] && /usr/lib/sdwan/dnsmasq.sh apply "$dns_domain" "$dns_hosts"
 	[ "$relay_enabled" = "1" ] && /usr/lib/sdwan/nft.sh apply "$relay_listen"
 

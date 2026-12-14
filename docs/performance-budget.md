@@ -33,11 +33,11 @@
 | 包 | 预算 | 当前 |
 | --- | --- | --- |
 | `internal/tunnel` | 1200 | 1081 |
-| `internal/control` | 1650 | 1577 |
+| `internal/control` | 1650 | 1616 |
 | `internal/path` | 700 | 650 |
-| `internal/agent` | 1250 | 1228 |
+| `internal/agent` | 1350 | 1279 |
 | `internal/store`（含 `sqlite` 子包） | 400 | 368 |
-| `internal/platform` | 500 | 403 |
+| `internal/platform` | 500 | 379 |
 | `internal/netmap` | 260 | 193 |
 | `internal/token` | 120 | 83 |
 | `internal/relay` | 520 | 446 |
@@ -46,12 +46,17 @@
 | `internal/dns` | 120 | 93 |
 | `internal/compat` | 40 | 10 |
 | `internal/control/policy` | 40 | 3 |
-| `cmd/agent` | 150 | 139 |
-| `cmd/control` | 130 | 118 |
-| `cmd/relay` | 90 | 75 |
-| **合计** | **6700** | **6688** |
+| `cmd/agent` | 170 | 155 |
+| `cmd/control` | 145 | 131 |
+| `cmd/relay` | 90 | 88 |
+| **合计** | **6850** | **6777** |
 
-本轮（发布与 OpenWrt 收口）新增 `internal/version` 与三个 `-version` 入口（约 18 行），
+本轮（compose demo / 指标 / 结构化日志）新增最小指标包（15 行）、control 与 agent 的
+`/metrics`（约 85 行）、`-log-level` 与 slog 结构化日志（约 55 行），并删除**无调用方**的
+Go 侧 MSS 钳制实现（-24 行，钳制交给 OpenWrt nft 规则）。按 §1.2 上调 `agent`（1250→1350）、
+`cmd/agent`（150→170）、`cmd/control`（130→145）与合计（6700→**6850**）。
+
+上一轮（发布与 OpenWrt 收口）新增 `internal/version` 与三个 `-version` 入口（约 18 行），
 先精简 relay 信封解析 6 行（内联到收发两处），合计 6688/6700（余 12）。
 
 上一轮（路径遥测 + REST 认证）新增 agent 侧路径上报（约 30 行）、control 遥测仓库与

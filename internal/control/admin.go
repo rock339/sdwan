@@ -4,10 +4,12 @@ import (
 	"crypto/subtle"
 	"encoding/hex"
 	"encoding/json"
+	"fmt"
 	"net/http"
 	"strconv"
 	"strings"
 
+	"sdwan/internal/metrics"
 	"sdwan/internal/proto"
 	"sdwan/internal/store"
 )
@@ -139,6 +141,33 @@ func NewAdminHandler(st store.Store, policy *PolicyStore, webRoot, token string)
 			w.Header().Set("Allow", "GET, PUT")
 			w.WriteHeader(http.StatusMethodNotAllowed)
 		}
+	})
+
+	// Prometheus 指标（无鉴权，便于抓取；仅暴露聚合计数）。
+	mux.HandleFunc("/metrics", func(w http.ResponseWriter, r *http.Request) {
+		netID, _ := netQuery(r)
+		samples := map[string]float64{}
+		if devices, err := st.Devices(r.Context(), netID); err == nil {
+			online := 0
+			for _, d := range devices {
+				if d.Online {
+					online++
+				}
+			}
+			samples["sdwan_devices_total"] = float64(len(devices))
+			samples["sdwan_devices_online"] = float64(online)
+		}
+		if regions, err := st.RelayRegions(r.Context()); err == nil {
+			samples["sdwan_relay_regions"] = float64(len(regions))
+		}
+		rules, _ := policy.Rules(netID)
+		samples["sdwan_acl_rules"] = float64(len(rules))
+		samples["sdwan_dns_records"] = float64(len(policy.DNSRecords(netID)))
+		for kind, n := range policy.PathKinds(netID) {
+			samples[fmt.Sprintf("sdwan_paths_kind_%d", kind)] = float64(n)
+		}
+		w.Header().Set("Content-Type", "text/plain; version=0.0.4")
+		metrics.Write(w, samples)
 	})
 
 	// 静态托管控制台；webRoot 为空时关闭。

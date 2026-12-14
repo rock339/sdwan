@@ -65,6 +65,13 @@ func NewManagerWithTransport(h Handshaker, tr Transport, onData DataHandler) Man
 	return newManager(h, tr, onData)
 }
 
+// Sessions 返回当前存活的会话数（含重密钥宽限期内的旧会话）。
+func (m *manager) Sessions() int {
+	m.mu.RLock()
+	defer m.mu.RUnlock()
+	return len(m.live)
+}
+
 func newManager(h Handshaker, tr Transport, onData DataHandler) *manager {
 	return &manager{
 		h:       h,

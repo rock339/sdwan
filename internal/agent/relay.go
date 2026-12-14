@@ -3,7 +3,7 @@ package agent
 import (
 	"bytes"
 	"context"
-	"log"
+	"log/slog"
 	"sync/atomic"
 	"time"
 
@@ -251,8 +251,8 @@ func (a *agentImpl) reselectRegion() {
 		a.lastRegionAt = now
 		a.regionReason = reason
 		a.mu.Unlock()
-		log.Printf("[agent] relay region switch %d -> %d addr=%s rtt=%s reason=%s",
-			cur, best.region, best.addr, time.Duration(best.rtt.Load()), reason)
+		slog.Info("relay region switch", "from", cur, "to", best.region,
+			"addr", best.addr, "rtt", time.Duration(best.rtt.Load()), "reason", reason)
 	}
 
 	a.reportRelay(key, true, time.Duration(best.rtt.Load()))

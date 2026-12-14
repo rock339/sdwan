@@ -9,7 +9,7 @@ import (
 	"crypto/rand"
 	"errors"
 	"fmt"
-	"log"
+	"log/slog"
 	"net"
 	"net/http"
 	"os"
@@ -19,6 +19,7 @@ import (
 	"sdwan/internal/version"
 
 	"sdwan/internal/control"
+	"sdwan/internal/logging"
 	"sdwan/internal/store"
 	"sdwan/internal/store/sqlite"
 	"sdwan/internal/token"
@@ -27,18 +28,21 @@ import (
 func main() {
 	for _, arg := range os.Args[1:] {
 		if arg == "-version" {
-			log.Print(version.String())
+			slog.Info("version", "build", version.String())
 			return
 		}
 	}
 	cfg, err := loadConfig(os.Args[1:])
 	if err != nil {
-		log.Fatal(err)
+		slog.Error("fatal", "err", err)
+		os.Exit(1)
 	}
+	logging.Setup(cfg.LogLevel)
 	ctx, stop := signal.NotifyContext(context.Background(), syscall.SIGINT, syscall.SIGTERM)
 	defer stop()
 	if err := run(ctx, cfg); err != nil && !errors.Is(err, context.Canceled) {
-		log.Fatal(err)
+		slog.Error("fatal", "err", err)
+		os.Exit(1)
 	}
 }
 
@@ -56,7 +60,7 @@ func run(ctx context.Context, cfg Config) error {
 		}); err != nil {
 			return err
 		}
-		log.Printf("bootstrapped network 1 (default)")
+		slog.Info("network bootstrapped", "net", 1)
 	}
 
 	priv, err := loadSignerKey(cfg.TokenKey)
@@ -71,12 +75,12 @@ func run(ctx context.Context, cfg Config) error {
 
 	if cfg.AdminListen != "" {
 		if cfg.AdminToken != "" {
-			log.Printf("admin auth enabled")
+			slog.Info("admin auth enabled")
 		}
 		go func() {
-			log.Printf("admin REST on %s", cfg.AdminListen)
+			slog.Info("admin rest listening", "addr", cfg.AdminListen)
 			if err := http.ListenAndServe(cfg.AdminListen, control.NewAdminHandler(st, policy, cfg.WebRoot, cfg.AdminToken)); err != nil {
-				log.Printf("admin REST stopped: %v", err)
+				slog.Warn("admin rest stopped", "err", err)
 			}
 		}()
 	}
@@ -85,7 +89,7 @@ func run(ctx context.Context, cfg Config) error {
 	if err != nil {
 		return err
 	}
-	log.Printf("control listening on %s", cfg.Listen)
+	slog.Info("control listening", "addr", cfg.Listen)
 	return srv.Serve(ctx, ln)
 }
 
@@ -112,6 +116,6 @@ func loadSignerKey(path string) (ed25519.PrivateKey, error) {
 	if err := os.WriteFile(path+".pub", pub, 0o644); err != nil {
 		return nil, err
 	}
-	log.Printf("generated token key %s (pub %s.pub)", path, path)
+	slog.Info("token key generated", "path", path, "pub", path+".pub")
 	return priv, nil
 }

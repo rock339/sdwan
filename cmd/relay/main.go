@@ -5,7 +5,7 @@ import (
 	"context"
 	"crypto/tls"
 	"errors"
-	"log"
+	"log/slog"
 	"net"
 	"os"
 	"os/signal"
@@ -13,6 +13,7 @@ import (
 
 	"sdwan/internal/version"
 
+	"sdwan/internal/logging"
 	"sdwan/internal/relay"
 	"sdwan/internal/token"
 )
@@ -20,18 +21,21 @@ import (
 func main() {
 	for _, arg := range os.Args[1:] {
 		if arg == "-version" {
-			log.Print(version.String())
+			slog.Info("version", "build", version.String())
 			return
 		}
 	}
 	cfg, err := loadConfig(os.Args[1:])
 	if err != nil {
-		log.Fatal(err)
+		slog.Error("fatal", "err", err)
+		os.Exit(1)
 	}
 	ctx, stop := signal.NotifyContext(context.Background(), syscall.SIGINT, syscall.SIGTERM)
 	defer stop()
+	logging.Setup(cfg.LogLevel)
 	if err := run(ctx, cfg); err != nil && !errors.Is(err, context.Canceled) {
-		log.Fatal(err)
+		slog.Error("fatal", "err", err)
+		os.Exit(1)
 	}
 }
 
@@ -55,9 +59,9 @@ func run(ctx context.Context, cfg Config) error {
 			return err
 		}
 		ln = tls.NewListener(ln, &tls.Config{Certificates: []tls.Certificate{cert}, MinVersion: tls.VersionTLS13})
-		log.Printf("relay listening on %s (TLS, region %d)", cfg.Listen, cfg.RegionID)
+		slog.Info("relay listening", "addr", cfg.Listen, "tls", true, "region", cfg.RegionID)
 	} else {
-		log.Printf("relay listening on %s (plain TCP, region %d)", cfg.Listen, cfg.RegionID)
+		slog.Info("relay listening", "addr", cfg.Listen, "tls", false, "region", cfg.RegionID)
 	}
 	return srv.Serve(ctx, ln)
 }

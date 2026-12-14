@@ -48,6 +48,8 @@ type Config struct {
 	Relay *RelayConfig
 	// DNSHostsFile 非空时把 netmap 的虚拟域名写成 hosts 片段（供 systemd-resolved/dnsmasq）。
 	DNSHostsFile string
+	// MetricsListen 非空时在该地址暴露 /metrics。
+	MetricsListen string
 }
 
 // PeerConfig 描述单 peer 直连的对端。
@@ -296,6 +298,9 @@ func (a *agentImpl) Run(ctx context.Context) error {
 	start(a.tunLoop)
 	start(a.udpLoop)
 	start(a.paths.Run)
+	if a.cfg.MetricsListen != "" {
+		start(a.serveMetrics)
+	}
 	if a.ctl != nil {
 		start(a.controlLoop)
 		start(a.pathReporter)

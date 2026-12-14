@@ -3,11 +3,14 @@ package agent
 import (
 	"bytes"
 	"context"
+	"errors"
+	"net/http"
 	"net/netip"
 	"os"
 	"time"
 
 	"sdwan/internal/dns"
+	"sdwan/internal/metrics"
 	"sdwan/internal/netmap"
 	"sdwan/internal/path"
 	"sdwan/internal/proto"
@@ -262,4 +265,54 @@ func (a *agentImpl) pathReporter(ctx context.Context) error {
 			}
 		}
 	}
+}
+
+// serveMetrics 在 -metrics-listen 上暴露 /metrics。
+func (a *agentImpl) serveMetrics(ctx context.Context) error {
+	mux := http.NewServeMux()
+	mux.HandleFunc("/metrics", func(w http.ResponseWriter, _ *http.Request) {
+		w.Header().Set("Content-Type", "text/plain; version=0.0.4")
+		metrics.Write(w, a.metricSamples())
+	})
+	srv := &http.Server{Addr: a.cfg.MetricsListen, Handler: mux, ReadHeaderTimeout: 5 * time.Second}
+	go func() {
+		<-ctx.Done()
+		_ = srv.Close()
+	}()
+	if err := srv.ListenAndServe(); err != nil && !errors.Is(err, http.ErrServerClosed) {
+		return err
+	}
+	return ctx.Err()
+}
+
+// metricSamples 汇总对端数、生效路径、会话数与 ACL 命中。
+func (a *agentImpl) metricSamples() map[string]float64 {
+	a.mu.RLock()
+	peers := len(a.peers)
+	a.mu.RUnlock()
+
+	active := 0
+	for _, peer := range a.peerKeys() {
+		if _, ok := a.paths.Active(peer); ok {
+			active++
+		}
+	}
+	samples := map[string]float64{
+		"sdwan_peers":           float64(peers),
+		"sdwan_paths_active":    float64(active),
+		"sdwan_tunnel_sessions": float64(a.sessionCount()),
+	}
+	if a.aclEng != nil {
+		st := a.aclEng.Stats()
+		samples["sdwan_acl_allowed_total"] = float64(st.Allowed)
+		samples["sdwan_acl_denied_total"] = float64(st.Denied)
+	}
+	return samples
+}
+
+func (a *agentImpl) sessionCount() int {
+	if s, ok := a.tnl.(interface{ Sessions() int }); ok {
+		return s.Sessions()
+	}
+	return 0
 }

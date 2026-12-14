@@ -6,7 +6,7 @@ import (
 	"crypto/ed25519"
 	"crypto/rand"
 	"errors"
-	"log"
+	"log/slog"
 	"os"
 	"os/signal"
 	"syscall"
@@ -17,6 +17,7 @@ import (
 
 	"sdwan/internal/agent"
 	"sdwan/internal/control"
+	"sdwan/internal/logging"
 	"sdwan/internal/platform"
 	"sdwan/internal/proto"
 )
@@ -24,18 +25,21 @@ import (
 func main() {
 	for _, arg := range os.Args[1:] {
 		if arg == "-version" {
-			log.Print(version.String())
+			slog.Info("version", "build", version.String())
 			return
 		}
 	}
 	cfg, err := loadConfig(os.Args[1:])
 	if err != nil {
-		log.Fatal(err)
+		slog.Error("fatal", "err", err)
+		os.Exit(1)
 	}
 	ctx, stop := signal.NotifyContext(context.Background(), syscall.SIGINT, syscall.SIGTERM)
 	defer stop()
+	logging.Setup(cfg.LogLevel)
 	if err := run(ctx, cfg); err != nil && !errors.Is(err, context.Canceled) {
-		log.Fatal(err)
+		slog.Error("fatal", "err", err)
+		os.Exit(1)
 	}
 }
 
@@ -64,12 +68,13 @@ func run(ctx context.Context, cfg Config) error {
 	}
 
 	a, err := agent.New(agent.Config{
-		Name:         cfg.Tun,
-		MTU:          cfg.MTU,
-		Listen:       cfg.Listen,
-		NodeKey:      proto.NodeKey(nodeKey),
-		Relay:        &agent.RelayConfig{Region: uint32(cfg.RelayRegion)},
-		DNSHostsFile: cfg.DNSHosts,
+		Name:          cfg.Tun,
+		MTU:           cfg.MTU,
+		Listen:        cfg.Listen,
+		NodeKey:       proto.NodeKey(nodeKey),
+		Relay:         &agent.RelayConfig{Region: uint32(cfg.RelayRegion)},
+		DNSHostsFile:  cfg.DNSHosts,
+		MetricsListen: cfg.MetricsListen,
 	}, agent.Deps{
 		Tun:     platform.NewTunProvider(),
 		Routes:  platform.NewRouteManager(),
@@ -79,7 +84,7 @@ func run(ctx context.Context, cfg Config) error {
 		return err
 	}
 
-	log.Printf("agent starting: tun=%s control=%s network=%s", cfg.Tun, cfg.ControlURL, cfg.Network)
+	slog.Info("agent starting", "tun", cfg.Tun, "control", cfg.ControlURL, "network", cfg.Network)
 	return a.Run(ctx)
 }
 
@@ -104,7 +109,7 @@ func loadMachineKey(path string) (ed25519.PrivateKey, error) {
 	if err := os.WriteFile(path+".pub", pub, 0o644); err != nil {
 		return nil, err
 	}
-	log.Printf("generated machine key %s", path)
+	slog.Info("machine key generated", "path", path)
 	return priv, nil
 }
 
@@ -123,6 +128,6 @@ func loadNodeKey(path string) ([32]byte, error) {
 	if err := os.WriteFile(path, key[:], 0o600); err != nil {
 		return key, err
 	}
-	log.Printf("generated node key %s", path)
+	slog.Info("node key generated", "path", path)
 	return key, nil
 }

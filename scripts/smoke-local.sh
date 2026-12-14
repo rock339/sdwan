@@ -74,6 +74,9 @@ else
 	exit 1
 fi
 
+echo "-- 指标端点"
+curl --noproxy '*' -fsS "http://$ADMIN_LISTEN/metrics" | head -6
+
 echo "-- 设备接口"
 curl --noproxy '*' -fsS "http://$ADMIN_LISTEN/devices?net=1"
 echo
