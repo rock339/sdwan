@@ -1,0 +1,214 @@
+package store
+
+import (
+	"context"
+	"database/sql"
+	"errors"
+	"fmt"
+	"strings"
+
+	"sdwan/internal/proto"
+
+	_ "modernc.org/sqlite" // 纯 Go SQLite 驱动，注册名 "sqlite"
+)
+
+// 存储层错误。
+var (
+	ErrNotFound          = errors.New("store: not found")
+	ErrInvalidDSN        = errors.New("store: invalid dsn")
+	ErrUnsupportedDriver = errors.New("store: unsupported driver")
+)
+
+// migrations 是增量迁移脚本，索引即目标版本（从 1 开始）。
+// 只追加、不修改已发布条目；执行版本记录在 PRAGMA user_version。
+var migrations = []string{
+	`
+CREATE TABLE IF NOT EXISTS networks (
+	id       INTEGER PRIMARY KEY,
+	name     TEXT    NOT NULL UNIQUE,
+	dhcp_v4  TEXT    NOT NULL DEFAULT '',
+	dhcp_v6  TEXT    NOT NULL DEFAULT ''
+);
+
+CREATE TABLE IF NOT EXISTS devices (
+	id       INTEGER PRIMARY KEY AUTOINCREMENT,
+	net_id   INTEGER NOT NULL,
+	node_key BLOB    NOT NULL,
+	vmac     BLOB    NOT NULL DEFAULT x'',
+	addr4    TEXT    NOT NULL DEFAULT '',
+	addr6    TEXT    NOT NULL DEFAULT '',
+	online   INTEGER NOT NULL DEFAULT 0,
+	UNIQUE (net_id, node_key)
+);
+
+CREATE TABLE IF NOT EXISTS routes (
+	id       INTEGER PRIMARY KEY AUTOINCREMENT,
+	net_id   INTEGER NOT NULL,
+	dst      TEXT    NOT NULL,
+	via      TEXT    NOT NULL,
+	priority INTEGER NOT NULL DEFAULT 0
+);
+
+CREATE INDEX IF NOT EXISTS idx_devices_net ON devices (net_id);
+CREATE INDEX IF NOT EXISTS idx_routes_net ON routes (net_id);
+`,
+}
+
+type sqliteStore struct {
+	db *sql.DB
+}
+
+// Open 按 DSN 打开存储。
+//   - "sqlite://<path>" 或裸文件路径 → SQLite；
+//   - "postgres://…" → 尚未实现（T7.2）。
+func Open(dsn string) (Store, error) {
+	if dsn == "" {
+		return nil, ErrInvalidDSN
+	}
+	if strings.HasPrefix(dsn, "postgres://") || strings.HasPrefix(dsn, "postgresql://") {
+		return nil, fmt.Errorf("%w: postgres 后端见 T7.2", ErrUnsupportedDriver)
+	}
+
+	path := strings.TrimPrefix(dsn, "sqlite://")
+	if path == "" {
+		return nil, ErrInvalidDSN
+	}
+
+	db, err := sql.Open("sqlite", path+"?_pragma=busy_timeout(5000)&_pragma=journal_mode(WAL)&_pragma=foreign_keys(1)")
+	if err != nil {
+		return nil, err
+	}
+	// 单写契约：一个 DSN 只允许一个写进程/一条写连接，避免多副本争抢文件。
+	db.SetMaxOpenConns(1)
+
+	s := &sqliteStore{db: db}
+	if err := s.migrate(context.Background()); err != nil {
+		_ = db.Close()
+		return nil, err
+	}
+	return s, nil
+}
+
+// migrate 按 user_version 增量执行迁移。
+func (s *sqliteStore) migrate(ctx context.Context) error {
+	var version int
+	if err := s.db.QueryRowContext(ctx, "PRAGMA user_version").Scan(&version); err != nil {
+		return err
+	}
+	for i := version; i < len(migrations); i++ {
+		tx, err := s.db.BeginTx(ctx, nil)
+		if err != nil {
+			return err
+		}
+		if _, err := tx.ExecContext(ctx, migrations[i]); err != nil {
+			_ = tx.Rollback()
+			return err
+		}
+		// PRAGMA 不接受占位符，版本号来自内部切片索引，无注入面。
+		if _, err := tx.ExecContext(ctx, fmt.Sprintf("PRAGMA user_version = %d", i+1)); err != nil {
+			_ = tx.Rollback()
+			return err
+		}
+		if err := tx.Commit(); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+func (s *sqliteStore) Network(ctx context.Context, id uint32) (Network, error) {
+	var (
+		n   Network
+		net int64
+	)
+	err := s.db.QueryRowContext(ctx,
+		"SELECT id, name, dhcp_v4, dhcp_v6 FROM networks WHERE id = ?", id).
+		Scan(&net, &n.Name, &n.DHCPv4, &n.DHCPv6)
+	if errors.Is(err, sql.ErrNoRows) {
+		return Network{}, ErrNotFound
+	}
+	if err != nil {
+		return Network{}, err
+	}
+	n.ID = uint32(net)
+	return n, nil
+}
+
+func (s *sqliteStore) DeviceByKey(ctx context.Context, netID uint32, key proto.NodeKey) (Device, error) {
+	var (
+		id, net, online int64
+		vmac            []byte
+		addr4, addr6    string
+		nodeKey         []byte
+	)
+	err := s.db.QueryRowContext(ctx,
+		"SELECT id, net_id, node_key, vmac, addr4, addr6, online FROM devices WHERE net_id = ? AND node_key = ?",
+		netID, key[:]).
+		Scan(&id, &net, &nodeKey, &vmac, &addr4, &addr6, &online)
+	if errors.Is(err, sql.ErrNoRows) {
+		return Device{}, ErrNotFound
+	}
+	if err != nil {
+		return Device{}, err
+	}
+
+	var d Device
+	d.ID = uint64(id)
+	d.NetID = uint32(net)
+	copy(d.Key[:], nodeKey)
+	copy(d.VMAC[:], vmac)
+	d.Addr4 = addr4
+	d.Addr6 = addr6
+	d.Online = online != 0
+	return d, nil
+}
+
+func (s *sqliteStore) UpsertDevice(ctx context.Context, d Device) error {
+	online := 0
+	if d.Online {
+		online = 1
+	}
+
+	var id int64
+	err := s.db.QueryRowContext(ctx,
+		`INSERT INTO devices (net_id, node_key, vmac, addr4, addr6, online)
+		 VALUES (?, ?, ?, ?, ?, ?)
+		 ON CONFLICT (net_id, node_key) DO UPDATE SET
+			vmac = excluded.vmac, addr4 = excluded.addr4, addr6 = excluded.addr6, online = excluded.online
+		 RETURNING id`,
+		d.NetID, d.Key[:], d.VMAC[:], d.Addr4, d.Addr6, online).Scan(&id)
+	if err != nil {
+		return err
+	}
+	return nil
+}
+
+func (s *sqliteStore) Routes(ctx context.Context, netID uint32) ([]Route, error) {
+	rows, err := s.db.QueryContext(ctx,
+		"SELECT net_id, dst, via, priority FROM routes WHERE net_id = ? ORDER BY priority, dst", netID)
+	if err != nil {
+		return nil, err
+	}
+	defer func() { _ = rows.Close() }()
+
+	var out []Route
+	for rows.Next() {
+		var (
+			r    Route
+			net  int64
+			prio int64
+		)
+		if err := rows.Scan(&net, &r.Dst, &r.Via, &prio); err != nil {
+			return nil, err
+		}
+		r.NetID = uint32(net)
+		r.Priority = int(prio)
+		out = append(out, r)
+	}
+	return out, rows.Err()
+}
+
+func (s *sqliteStore) Close() error { return s.db.Close() }
+
+// DB 暴露底层连接，供同包测试与后续迁移脚本使用。
+func (s *sqliteStore) DB() *sql.DB { return s.db }

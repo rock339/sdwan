@@ -1,0 +1,591 @@
+package control
+
+import (
+	"bytes"
+	"context"
+	"crypto/ed25519"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"net"
+	"net/http"
+	"net/netip"
+	"sort"
+	"sync"
+	"time"
+
+	"github.com/coder/websocket"
+
+	"sdwan/internal/netmap"
+	"sdwan/internal/proto"
+	"sdwan/internal/store"
+)
+
+// 协调器错误。
+var (
+	ErrMissingStore   = errors.New("control: store required")
+	ErrUnknownNetwork = errors.New("control: unknown network")
+	ErrPoolExhausted  = errors.New("control: address pool exhausted")
+)
+
+const (
+	// relayTokenTTL 是中继令牌有效期（终稿 §1.4：15 分钟）。
+	relayTokenTTL = 15 * time.Minute
+	// authNonceTTL 是 AUTH nonce 去重窗口。
+	authNonceTTL = 10 * time.Minute
+	// writeTimeout 是单帧写超时。
+	writeTimeout = 5 * time.Second
+)
+
+type server struct {
+	deps ServerDeps
+
+	mu     sync.Mutex
+	nets   map[uint32]*netState
+	nonces map[[16]byte]time.Time
+	http   *http.Server
+	closed bool
+}
+
+// netState 是一个网络的在线状态（成员表与视图版本）。
+// 说明：成员表当前只存在于进程内；多副本需要扩展 store 提供列举能力（T7.3）。
+type netState struct {
+	id      uint32
+	version uint64
+	members map[proto.NodeKey]*member
+}
+
+type member struct {
+	key     proto.NodeKey
+	machine proto.MachineKey
+	addrs   []netip.Prefix
+	eps     []proto.Endpoint
+	region  uint32
+	conns   map[*peerConn]struct{}
+}
+
+// peerConn 是一条控制通道连接。
+type peerConn struct {
+	ws      *websocket.Conn
+	netID   uint32
+	key     proto.NodeKey
+	machine proto.MachineKey
+	mu      sync.Mutex
+}
+
+// NewServer 构造协调器。Store 必填，Policy 与 Signer 可为空。
+func NewServer(deps ServerDeps) (Server, error) {
+	if deps.Store == nil {
+		return nil, ErrMissingStore
+	}
+	return &server{
+		deps:   deps,
+		nets:   make(map[uint32]*netState),
+		nonces: make(map[[16]byte]time.Time),
+	}, nil
+}
+
+// Serve 在给定监听上提供 WebSocket 控制通道。
+func (s *server) Serve(ctx context.Context, ln net.Listener) error {
+	mux := http.NewServeMux()
+	mux.HandleFunc("/", s.handle)
+
+	srv := &http.Server{Handler: mux, ReadHeaderTimeout: 10 * time.Second}
+
+	s.mu.Lock()
+	if s.closed {
+		s.mu.Unlock()
+		return nil
+	}
+	s.http = srv
+	s.mu.Unlock()
+
+	go func() {
+		<-ctx.Done()
+		shutdownCtx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
+		defer cancel()
+		_ = srv.Shutdown(shutdownCtx)
+	}()
+
+	err := srv.Serve(ln)
+	if errors.Is(err, http.ErrServerClosed) {
+		return nil
+	}
+	return err
+}
+
+// Close 关闭监听与全部连接。
+func (s *server) Close() error {
+	s.mu.Lock()
+	s.closed = true
+	srv := s.http
+	var conns []*peerConn
+	for _, ns := range s.nets {
+		for _, m := range ns.members {
+			for pc := range m.conns {
+				conns = append(conns, pc)
+			}
+		}
+	}
+	s.mu.Unlock()
+
+	for _, pc := range conns {
+		_ = pc.ws.Close(websocket.StatusGoingAway, "server closing")
+	}
+	if srv != nil {
+		_ = srv.Close()
+	}
+	return nil
+}
+
+func (s *server) handle(w http.ResponseWriter, r *http.Request) {
+	ws, err := websocket.Accept(w, r, nil)
+	if err != nil {
+		return
+	}
+	defer func() { _ = ws.Close(websocket.StatusNormalClosure, "") }()
+	ws.SetReadLimit(maxFrameLen + frameHeaderLen)
+
+	ctx := r.Context()
+	pc, dev, err := s.authenticate(ctx, ws)
+	if err != nil {
+		body, _ := encodeGeneral(GeneralAuthError, generalBody{Code: 1, Message: err.Error()})
+		_ = pc.send(ctx, Frame{Type: FrameGeneral, Payload: body})
+		_ = ws.Close(websocket.StatusPolicyViolation, "auth failed")
+		return
+	}
+	defer s.detach(pc)
+
+	if err := s.attach(ctx, pc, dev); err != nil {
+		return
+	}
+	s.bumpAndBroadcast(pc.netID)
+
+	for {
+		typ, data, err := ws.Read(ctx)
+		if err != nil {
+			return
+		}
+		if typ != websocket.MessageBinary {
+			continue
+		}
+		f, err := decodeFrame(data)
+		if err != nil {
+			return
+		}
+		if err := s.handleFrame(ctx, pc, f); err != nil {
+			return
+		}
+	}
+}
+
+// authenticate 完成 AUTH 校验并返回连接与设备记录。
+// 返回的 peerConn 即便认证失败也可用于回写错误帧。
+func (s *server) authenticate(ctx context.Context, ws *websocket.Conn) (*peerConn, store.Device, error) {
+	pc := &peerConn{ws: ws}
+
+	readCtx, cancel := context.WithTimeout(ctx, 10*time.Second)
+	defer cancel()
+	typ, data, err := ws.Read(readCtx)
+	if err != nil {
+		return pc, store.Device{}, err
+	}
+	if typ != websocket.MessageBinary {
+		return pc, store.Device{}, ErrBadAuthPayload
+	}
+	f, err := decodeFrame(data)
+	if err != nil {
+		return pc, store.Device{}, err
+	}
+	if f.Type != FrameAuth {
+		return pc, store.Device{}, ErrAuthRejected
+	}
+
+	req, err := decodeAuth(f.Payload)
+	if err != nil {
+		return pc, store.Device{}, err
+	}
+	if req.Version != AuthVersion {
+		return pc, store.Device{}, ErrUnsupportedAuth
+	}
+	if err := checkSkew(req.Timestamp); err != nil {
+		return pc, store.Device{}, err
+	}
+	if err := req.verify(); err != nil {
+		return pc, store.Device{}, err
+	}
+	if s.nonceSeen(req.Nonce) {
+		return pc, store.Device{}, ErrReplayedAuth
+	}
+
+	pc.netID = req.NetID
+	pc.key = req.Node
+	pc.machine = req.Machine
+
+	netRec, err := s.deps.Store.Network(ctx, req.NetID)
+	if err != nil {
+		return pc, store.Device{}, fmt.Errorf("%w: %v", ErrUnknownNetwork, err)
+	}
+
+	dev, err := s.ensureDevice(ctx, netRec, req.Node)
+	if err != nil {
+		return pc, store.Device{}, err
+	}
+
+	// 令牌随认证结果下发，relay 侧可离线验签。
+	if s.deps.Signer != nil {
+		tok, signErr := s.deps.Signer.Sign(req.Node, req.NetID, time.Now().Add(relayTokenTTL))
+		if signErr != nil {
+			return pc, store.Device{}, signErr
+		}
+		body, _ := json.Marshal(relayTokenBody{Token: tok, Expires: time.Now().Add(relayTokenTTL).Unix()})
+		_ = pc.send(ctx, Frame{Type: FrameRelayToken, Payload: body})
+	}
+
+	return pc, dev, nil
+}
+
+// ensureDevice 查找或创建成员设备；新设备从网络地址池分配地址。
+func (s *server) ensureDevice(ctx context.Context, netRec store.Network, key proto.NodeKey) (store.Device, error) {
+	dev, err := s.deps.Store.DeviceByKey(ctx, netRec.ID, key)
+	if err == nil {
+		dev.Online = true
+		if upsertErr := s.deps.Store.UpsertDevice(ctx, dev); upsertErr != nil {
+			return store.Device{}, upsertErr
+		}
+		return dev, nil
+	}
+
+	dev = store.Device{NetID: netRec.ID, Key: key, Online: true}
+
+	if netRec.DHCPv4 != "" {
+		addr, allocErr := s.allocate(netRec.ID, netRec.DHCPv4)
+		if allocErr != nil {
+			return store.Device{}, allocErr
+		}
+		dev.Addr4 = addr.String()
+	}
+	if netRec.DHCPv6 != "" {
+		addr, allocErr := s.allocate(netRec.ID, netRec.DHCPv6)
+		if allocErr != nil {
+			return store.Device{}, allocErr
+		}
+		dev.Addr6 = addr.String()
+	}
+	if err := s.deps.Store.UpsertDevice(ctx, dev); err != nil {
+		return store.Device{}, err
+	}
+	return dev, nil
+}
+
+// allocate 在给定前缀内挑选第一个未使用的地址（跳过网络地址与 v4 广播地址）。
+func (s *server) allocate(netID uint32, cidr string) (netip.Addr, error) {
+	prefix, err := netip.ParsePrefix(cidr)
+	if err != nil {
+		return netip.Addr{}, fmt.Errorf("%w: %v", ErrPoolExhausted, err)
+	}
+	prefix = prefix.Masked()
+
+	used := make(map[netip.Addr]struct{})
+	s.mu.Lock()
+	if ns := s.nets[netID]; ns != nil {
+		for _, m := range ns.members {
+			for _, p := range m.addrs {
+				used[p.Addr()] = struct{}{}
+			}
+		}
+	}
+	s.mu.Unlock()
+
+	addr := prefix.Addr()
+	for i := 0; i < 1<<16; i++ {
+		addr = addr.Next()
+		if !prefix.Contains(addr) {
+			break
+		}
+		if isBroadcast(prefix, addr) {
+			continue
+		}
+		if _, ok := used[addr]; ok {
+			continue
+		}
+		return addr, nil
+	}
+	return netip.Addr{}, ErrPoolExhausted
+}
+
+// attach 把连接挂到成员表，并给该连接发一份当前视图。
+func (s *server) attach(ctx context.Context, pc *peerConn, dev store.Device) error {
+	var addrs []netip.Prefix
+	if dev.Addr4 != "" {
+		if p, err := netip.ParsePrefix(dev.Addr4 + "/32"); err == nil {
+			addrs = append(addrs, p)
+		}
+	}
+	if dev.Addr6 != "" {
+		if p, err := netip.ParsePrefix(dev.Addr6 + "/128"); err == nil {
+			addrs = append(addrs, p)
+		}
+	}
+
+	s.mu.Lock()
+	ns := s.nets[pc.netID]
+	if ns == nil {
+		ns = &netState{id: pc.netID, members: make(map[proto.NodeKey]*member)}
+		s.nets[pc.netID] = ns
+	}
+	m := ns.members[pc.key]
+	if m == nil {
+		m = &member{key: pc.key, conns: make(map[*peerConn]struct{})}
+		ns.members[pc.key] = m
+	}
+	m.addrs = addrs
+	m.conns[pc] = struct{}{}
+	m.machine = pc.machine
+	ns.version++
+	update := netmap.Update{Full: true, Map: s.buildMapLocked(ns, pc.key)}
+	s.mu.Unlock()
+
+	body, err := encodeUpdate(update)
+	if err != nil {
+		return err
+	}
+	return pc.send(ctx, Frame{Type: FrameNetmap, Payload: body})
+}
+
+// detach 断开连接；成员仍有其他连接时保持在线。
+func (s *server) detach(pc *peerConn) {
+	s.mu.Lock()
+	ns := s.nets[pc.netID]
+	if ns != nil {
+		if m := ns.members[pc.key]; m != nil {
+			delete(m.conns, pc)
+		}
+		ns.version++
+	}
+	s.mu.Unlock()
+
+	s.bumpAndBroadcast(pc.netID)
+}
+
+func (s *server) handleFrame(_ context.Context, pc *peerConn, f Frame) error {
+	switch f.Type {
+	case FrameUDP4Conn:
+		var eps []proto.Endpoint
+		if err := json.Unmarshal(f.Payload, &eps); err != nil {
+			return err
+		}
+		if len(eps) > 32 {
+			eps = eps[:32]
+		}
+		s.withMember(pc, func(m *member) { m.eps = eps })
+		s.bumpAndBroadcast(pc.netID)
+
+	case FrameGeneral:
+		sub, body, err := decodeGeneral(f.Payload)
+		if err != nil {
+			return err
+		}
+		if sub == GeneralHomeRelay {
+			region := body.Region
+			s.withMember(pc, func(m *member) { m.region = region })
+			s.bumpAndBroadcast(pc.netID)
+		}
+
+	case FrameKey:
+		return s.rotateNodeKey(pc, f.Payload)
+	}
+	return nil
+}
+
+// rotateNodeKey 校验机器密钥签名后把成员迁到新节点公钥。
+func (s *server) rotateNodeKey(pc *peerConn, payload []byte) error {
+	var rot keyRotation
+	if err := json.Unmarshal(payload, &rot); err != nil {
+		return err
+	}
+	if rot.Node == (proto.NodeKey{}) {
+		return ErrAuthRejected
+	}
+	if err := checkSkew(rot.Timestamp); err != nil {
+		return err
+	}
+
+	s.mu.Lock()
+	ns := s.nets[pc.netID]
+	var machine proto.MachineKey
+	if ns != nil {
+		if m := ns.members[pc.key]; m != nil {
+			machine = m.machine
+		}
+	}
+	s.mu.Unlock()
+	if ns == nil {
+		return ErrUnknownNetwork
+	}
+	if !ed25519.Verify(ed25519.PublicKey(machine[:]), rot.signedBytes(), rot.Signature) {
+		return ErrInvalidSignature
+	}
+
+	s.mu.Lock()
+	old := ns.members[pc.key]
+	delete(ns.members, pc.key)
+	rotated := &member{key: rot.Node, machine: machine, conns: make(map[*peerConn]struct{})}
+	if old != nil {
+		rotated.addrs = old.addrs
+		rotated.eps = old.eps
+		rotated.region = old.region
+		for c := range old.conns {
+			rotated.conns[c] = struct{}{}
+		}
+	}
+	rotated.conns[pc] = struct{}{}
+	ns.members[rot.Node] = rotated
+	ns.version++
+	s.mu.Unlock()
+
+	pc.key = rot.Node
+	s.bumpAndBroadcast(pc.netID)
+	return nil
+}
+
+// buildMapLocked 生成指定成员的视图；调用方必须持有 s.mu。
+func (s *server) buildMapLocked(ns *netState, self proto.NodeKey) netmap.Map {
+	m := netmap.Map{Version: ns.version}
+
+	for key, mem := range ns.members {
+		if key == self {
+			m.Self = netmap.Self{
+				Key:          key,
+				Addrs:        append([]netip.Prefix(nil), mem.addrs...),
+				RelayEnabled: mem.region != 0,
+			}
+			continue
+		}
+		m.Peers = append(m.Peers, proto.Peer{
+			Key:         key,
+			Addrs:       append([]netip.Prefix(nil), mem.addrs...),
+			Endpoints:   append([]proto.Endpoint(nil), mem.eps...),
+			RelayRegion: mem.region,
+			Online:      len(mem.conns) > 0,
+		})
+	}
+	sort.Slice(m.Peers, func(i, j int) bool {
+		return bytes.Compare(m.Peers[i].Key[:], m.Peers[j].Key[:]) < 0
+	})
+
+	if s.deps.Policy != nil {
+		m.Filters, _ = s.deps.Policy.Rules(ns.id)
+	}
+	return m
+}
+
+// bumpAndBroadcast 递增版本并向该网络的所有连接推送全量视图。
+// 当前实现一律推全量；增量帧格式已由 netmap 支持，留待成员数变大后启用。
+func (s *server) bumpAndBroadcast(netID uint32) {
+	type delivery struct {
+		pc  *peerConn
+		raw []byte
+	}
+
+	s.mu.Lock()
+	ns := s.nets[netID]
+	if ns == nil {
+		s.mu.Unlock()
+		return
+	}
+	ns.version++
+	var out []delivery
+	for key, mem := range ns.members {
+		body, err := encodeUpdate(netmap.Update{Full: true, Map: s.buildMapLocked(ns, key)})
+		if err != nil {
+			continue
+		}
+		for pc := range mem.conns {
+			out = append(out, delivery{pc: pc, raw: body})
+		}
+	}
+	s.mu.Unlock()
+
+	for _, d := range out {
+		go func(pc *peerConn, raw []byte) {
+			_ = pc.send(context.Background(), Frame{Type: FrameNetmap, Payload: raw})
+		}(d.pc, d.raw)
+	}
+}
+
+func (s *server) withMember(pc *peerConn, fn func(*member)) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	ns := s.nets[pc.netID]
+	if ns == nil {
+		return
+	}
+	if m := ns.members[pc.key]; m != nil {
+		fn(m)
+	}
+}
+
+func (s *server) nonceSeen(n [16]byte) bool {
+	now := time.Now()
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	for k, at := range s.nonces {
+		if now.Sub(at) > authNonceTTL {
+			delete(s.nonces, k)
+		}
+	}
+	if _, ok := s.nonces[n]; ok {
+		return true
+	}
+	s.nonces[n] = now
+	return false
+}
+
+// send 写一帧，串行化同一连接的并发写。
+func (p *peerConn) send(ctx context.Context, f Frame) error {
+	data, err := encodeFrame(f)
+	if err != nil {
+		return err
+	}
+	p.mu.Lock()
+	defer p.mu.Unlock()
+
+	wctx, cancel := context.WithTimeout(ctx, writeTimeout)
+	defer cancel()
+	return p.ws.Write(wctx, websocket.MessageBinary, data)
+}
+
+func checkSkew(ts int64) error {
+	d := time.Since(time.Unix(ts, 0))
+	if d < 0 {
+		d = -d
+	}
+	if d > AuthClockSkew {
+		return ErrStaleAuth
+	}
+	return nil
+}
+
+// isBroadcast 判断 IPv4 前缀内的广播地址。
+func isBroadcast(prefix netip.Prefix, addr netip.Addr) bool {
+	if !addr.Is4() || prefix.Bits() > 30 {
+		return false
+	}
+	b := addr.As4()
+	p := prefix.Masked().Addr().As4()
+
+	var out [4]byte
+	for i := 0; i < 4; i++ {
+		bits := prefix.Bits() - i*8
+		switch {
+		case bits >= 8:
+			out[i] = p[i]
+		case bits <= 0:
+			out[i] = 0xff
+		default:
+			out[i] = p[i] | (0xff >> bits)
+		}
+	}
+	return b == out
+}

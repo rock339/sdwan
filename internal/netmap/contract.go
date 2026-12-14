@@ -46,6 +46,3 @@ type Applier interface {
 	Apply(u Update) error
 	Current() Map
 }
-
-// NewApplier 构造视图应用器。
-func NewApplier() Applier { panic("not implemented") }

@@ -53,9 +53,3 @@ type Server interface {
 	Serve(ctx context.Context, ln net.Listener) error
 	Close() error
 }
-
-// NewClient 构造控制面客户端。
-func NewClient(cfg ClientConfig) (Client, error) { panic("not implemented") }
-
-// NewServer 构造协调器服务端。
-func NewServer(deps ServerDeps) (Server, error) { panic("not implemented") }

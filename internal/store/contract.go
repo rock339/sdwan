@@ -42,6 +42,3 @@ type Store interface {
 	Routes(ctx context.Context, netID uint32) ([]Route, error)
 	Close() error
 }
-
-// Open 按 DSN 打开存储；后端实现见 T2.5。
-func Open(dsn string) (Store, error) { panic("not implemented") }

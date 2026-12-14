@@ -16,9 +16,3 @@ type Signer interface {
 type Verifier interface {
 	Verify(tok []byte, now time.Time) (proto.NodeKey, uint32, error)
 }
-
-// NewSigner 用私钥构造签发器。
-func NewSigner(priv []byte) Signer { panic("not implemented") }
-
-// NewVerifier 用公钥构造验证器。
-func NewVerifier(pub []byte) Verifier { panic("not implemented") }
