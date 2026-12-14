@@ -79,9 +79,3 @@ type Manager interface {
 type ReplayWindow interface {
 	Accept(counter uint64) bool
 }
-
-// NewReplayWindow 构造重放窗口，生产参数为 2048 包/方向。
-func NewReplayWindow(size int) ReplayWindow { panic("not implemented") }
-
-// NewManager 用给定握手器构造隧道管理器。
-func NewManager(h Handshaker) Manager { panic("not implemented") }
