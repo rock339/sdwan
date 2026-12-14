@@ -26,6 +26,9 @@ services:
       - -storage=/data/sdwan.db
       - -token-key=/data/token.key
       - -web-root=/usr/local/share/sdwan/web
+    ports:
+      - "8080:8080"
+      - "8443:8443"
     volumes:
       - control-data:/data
     healthcheck:

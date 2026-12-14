@@ -167,7 +167,14 @@ compose 内自举网络与区域，起 control + relay + agent-a/agent-b（`NET_
 等待两节点在线后自动执行 A ping B 并打印 agent 指标。指标端点与结构化日志见
 [docs/cli.md](docs/cli.md)；真机验证清单见 [docs/runbook.md](docs/runbook.md)。
 
-## 五、验证脚本
+## 五、交付状态
+
+能力清单、已验证/未验证项与原因、部署形态、CI 覆盖与下一步见
+[docs/delivery.md](docs/delivery.md)。当前本地验证：149 个测试通过、代码预算 6777/6850、
+交叉编译（含 openwrt mips/mipsle）与发布校验通过；Docker compose 与 TUN/netns 链路因环境
+无 Docker/特权未实测。
+
+## 六、验证脚本
 
 | 脚本 | 权限 | 内容 |
 | --- | --- | --- |
@@ -176,7 +183,7 @@ compose 内自举网络与区域，起 control + relay + agent-a/agent-b（`NET_
 | `scripts/release.sh` | 普通用户 | 发布包 + SHA256SUMS |
 | `scripts/package-openwrt.sh` | 普通用户 | 用发布产物组装 ipk |
 
-## 六、已知限制
+## 七、已知限制
 
 - Windows 无平台实现；macOS/iOS/Android 仅有接口桩，未接系统隧道。
 - 控制面为单实例 SQLite；多副本需要 PostgreSQL（T7.2）与成员表列举。

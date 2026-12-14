@@ -3,6 +3,7 @@ name: ci
 on:
   push:
     branches: ["**"]
+    tags: ["v*"]
   pull_request:
 
 permissions:
@@ -47,6 +48,19 @@ jobs:
       - name: 校验依赖方向
         run: ./scripts/check-imports.sh
 
+  static:
+    name: static (shell + yaml)
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - name: 安装 PyYAML
+        run: pip install --quiet pyyaml
+      - name: 静态校验
+        run: ./scripts/check-static.sh
+
   cross:
     name: cross build ${{ matrix.goos }}/${{ matrix.goarch }}
     runs-on: ubuntu-latest
@@ -56,10 +70,19 @@ jobs:
         include:
           - goos: linux
             goarch: arm64
+            tags: ""
           - goos: darwin
             goarch: arm64
+            tags: ""
           - goos: android
             goarch: arm64
+            tags: ""
+          - goos: linux
+            goarch: mipsle
+            tags: "-tags openwrt"
+          - goos: linux
+            goarch: mips
+            tags: "-tags openwrt"
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-go@v5
@@ -71,7 +94,7 @@ jobs:
           GOOS: ${{ matrix.goos }}
           GOARCH: ${{ matrix.goarch }}
           CGO_ENABLED: "0"
-        run: go build ./...
+        run: go build ${{ matrix.tags }} ./...
 
   lint:
     name: lint
@@ -86,3 +109,29 @@ jobs:
         with:
           version: v1.62.2
           args: --timeout=5m
+
+  release:
+    name: release artifacts
+    if: github.event_name == 'push'
+    needs: [build, cross, static]
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: go.mod
+          cache: true
+      - name: 构建发布包
+        run: ./scripts/release.sh
+      - name: 校验 SHA256SUMS
+        run: |
+          dir="$(ls -d dist/sdwan-* | head -1)"
+          cd "$dir" && sha256sum -c SHA256SUMS
+      - name: 上传产物
+        uses: actions/upload-artifact@v4
+        with:
+          name: sdwan-release-${{ github.sha }}
+          path: dist/**
+          if-no-files-found: error
