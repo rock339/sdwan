@@ -3,3 +3,5 @@
 /web/node_modules/
 /web/coverage/
 /data/
+/web/test-results/
+/web/playwright-report/

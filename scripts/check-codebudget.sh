@@ -7,28 +7,30 @@ cd "$(dirname "$0")/.."
 
 declare -A BUDGET=(
 	[internal/tunnel]=1200
-	[internal/control]=2700
+	[internal/control]=3000
 	[internal/path]=700
 	[internal/agent]=1350
-	[internal/store]=900
+	[internal/store]=1000
 	[internal/platform]=500
 	[internal/netmap]=260
 	[internal/relay]=520
 	[internal/token]=120
 	# 控制台账户：密码哈希、令牌与用户名策略（新增，独立于数据面）。
-	[internal/auth]=180
+	[internal/auth]=320
 	[internal/proto]=80
 	[internal/acl]=160
 	[internal/dns]=120
 	[internal/compat]=40
 	[internal/control/policy]=40
 	[cmd/agent]=170
-	[cmd/control]=220
+	[cmd/control]=250
 	[cmd/relay]=90
 	# 移动端桥接层（gomobile bind 目标）：只做 TUN/状态/密钥适配，协议选路仍复用 internal/agent。
 	[clients/bridge]=780
+	# 密码找回邮件发送器（默认日志 / SMTP）。
+	[internal/mail]=140
 )
-TOTAL_BUDGET=9700
+TOTAL_BUDGET=10400
 
 count_dir() {
 	local dir=$1

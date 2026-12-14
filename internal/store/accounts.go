@@ -23,12 +23,24 @@ const (
 type User struct {
 	ID           uint64
 	Username     string
+	Email        string
 	PasswordHash string
 	Role         string
 	Status       string
 	CreatedAt    int64
 	UpdatedAt    int64
 	LastLoginAt  int64
+}
+
+// PasswordReset 是一次密码重置令牌；明文只在邮件中出现，库中只存 SHA-256。
+type PasswordReset struct {
+	ID          string
+	UserID      uint64
+	TokenHash   []byte
+	CreatedAt   int64
+	ExpiresAt   int64
+	UsedAt      int64
+	RequestedIP string
 }
 
 // Session 是一次登录产生的会话；TokenHash 是令牌的 SHA-256，明文不落库。
@@ -105,6 +117,7 @@ var (
 type Accounts interface {
 	CreateUser(ctx context.Context, u User) (User, error)
 	UserByUsername(ctx context.Context, username string) (User, error)
+	UserByEmail(ctx context.Context, email string) (User, error)
 	UserByID(ctx context.Context, id uint64) (User, error)
 	ListUsers(ctx context.Context, f UserFilter, p Page) ([]User, int, error)
 	UpdateUser(ctx context.Context, u User) error
@@ -131,4 +144,10 @@ type Accounts interface {
 	Idempotency(ctx context.Context, userID uint64, key string) (IdempotencyRecord, error)
 	SaveIdempotency(ctx context.Context, r IdempotencyRecord) error
 	PurgeIdempotency(ctx context.Context, before int64) error
+
+	CreatePasswordReset(ctx context.Context, r PasswordReset) error
+	// ConsumePasswordReset 原子地把未使用且未过期的令牌标记为已用。
+	ConsumePasswordReset(ctx context.Context, tokenHash []byte, now int64) (PasswordReset, bool, error)
+	PurgePasswordResets(ctx context.Context, before int64) error
+	DeleteUserPasswordResets(ctx context.Context, userID uint64) error
 }

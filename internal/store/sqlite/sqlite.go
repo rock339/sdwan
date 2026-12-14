@@ -122,6 +122,21 @@ CREATE TABLE IF NOT EXISTS idempotency (
 	PRIMARY KEY (user_id, key)
 );
 `,
+	// v5：邮箱与密码重置令牌（一次性、带过期）。
+	`
+ALTER TABLE users ADD COLUMN email TEXT NOT NULL DEFAULT '';
+CREATE TABLE IF NOT EXISTS password_resets (
+	id           TEXT    PRIMARY KEY,
+	user_id      INTEGER NOT NULL,
+	token_hash   BLOB    NOT NULL UNIQUE,
+	created_at   INTEGER NOT NULL,
+	expires_at   INTEGER NOT NULL,
+	used_at      INTEGER NOT NULL DEFAULT 0,
+	requested_ip TEXT    NOT NULL DEFAULT ''
+);
+CREATE INDEX IF NOT EXISTS idx_password_resets_user ON password_resets (user_id);
+CREATE INDEX IF NOT EXISTS idx_password_resets_expires ON password_resets (expires_at);
+`,
 }
 
 type sqliteStore struct {

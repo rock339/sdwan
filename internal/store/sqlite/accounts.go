@@ -16,9 +16,9 @@ import (
 
 func (s *sqliteStore) CreateUser(ctx context.Context, u store.User) (store.User, error) {
 	res, err := s.db.ExecContext(ctx,
-		`INSERT INTO users (username, password_hash, role, status, created_at, updated_at, last_login_at)
-		 VALUES (?, ?, ?, ?, ?, ?, ?)`,
-		u.Username, u.PasswordHash, u.Role, u.Status, u.CreatedAt, u.UpdatedAt, u.LastLoginAt)
+		`INSERT INTO users (username, email, password_hash, role, status, created_at, updated_at, last_login_at)
+		 VALUES (?, ?, ?, ?, ?, ?, ?, ?)`,
+		u.Username, u.Email, u.PasswordHash, u.Role, u.Status, u.CreatedAt, u.UpdatedAt, u.LastLoginAt)
 	if err != nil {
 		if isUniqueViolation(err) {
 			return store.User{}, store.ErrConflict
@@ -35,14 +35,20 @@ func (s *sqliteStore) CreateUser(ctx context.Context, u store.User) (store.User,
 
 func (s *sqliteStore) UserByUsername(ctx context.Context, username string) (store.User, error) {
 	return s.scanUser(ctx,
-		`SELECT id, username, password_hash, role, status, created_at, updated_at, last_login_at
+		`SELECT id, username, email, password_hash, role, status, created_at, updated_at, last_login_at
 		 FROM users WHERE username = ? COLLATE NOCASE`, username)
 }
 
 func (s *sqliteStore) UserByID(ctx context.Context, id uint64) (store.User, error) {
 	return s.scanUser(ctx,
-		`SELECT id, username, password_hash, role, status, created_at, updated_at, last_login_at
+		`SELECT id, username, email, password_hash, role, status, created_at, updated_at, last_login_at
 		 FROM users WHERE id = ?`, id)
+}
+
+func (s *sqliteStore) UserByEmail(ctx context.Context, email string) (store.User, error) {
+	return s.scanUser(ctx,
+		`SELECT id, username, email, password_hash, role, status, created_at, updated_at, last_login_at
+		 FROM users WHERE email = ? COLLATE NOCASE AND email <> '' ORDER BY id LIMIT 1`, email)
 }
 
 func (s *sqliteStore) scanUser(ctx context.Context, query string, args ...any) (store.User, error) {
@@ -53,7 +59,7 @@ func (s *sqliteStore) scanUser(ctx context.Context, query string, args ...any) (
 		lastLogin    int64
 	)
 	err := s.db.QueryRowContext(ctx, query, args...).
-		Scan(&id, &u.Username, &u.PasswordHash, &u.Role, &u.Status, &created, &upd, &lastLogin)
+		Scan(&id, &u.Username, &u.Email, &u.PasswordHash, &u.Role, &u.Status, &created, &upd, &lastLogin)
 	if errors.Is(err, sql.ErrNoRows) {
 		return store.User{}, store.ErrNotFound
 	}
@@ -72,7 +78,7 @@ func (s *sqliteStore) ListUsers(ctx context.Context, f store.UserFilter, p store
 		return nil, 0, err
 	}
 	rows, err := s.db.QueryContext(ctx,
-		`SELECT id, username, password_hash, role, status, created_at, updated_at, last_login_at
+		`SELECT id, username, email, password_hash, role, status, created_at, updated_at, last_login_at
 		 FROM users`+where+` ORDER BY id LIMIT ? OFFSET ?`,
 		append(args, p.PageSize, p.Offset())...)
 	if err != nil {
@@ -88,7 +94,7 @@ func (s *sqliteStore) ListUsers(ctx context.Context, f store.UserFilter, p store
 			created, upd int64
 			lastLogin    int64
 		)
-		if err := rows.Scan(&id, &u.Username, &u.PasswordHash, &u.Role, &u.Status, &created, &upd, &lastLogin); err != nil {
+		if err := rows.Scan(&id, &u.Username, &u.Email, &u.PasswordHash, &u.Role, &u.Status, &created, &upd, &lastLogin); err != nil {
 			return nil, 0, err
 		}
 		u.ID = uint64(id)
@@ -102,8 +108,8 @@ func userWhere(f store.UserFilter) (string, []any) {
 	var conds []string
 	var args []any
 	if f.Query != "" {
-		conds = append(conds, "username LIKE ?")
-		args = append(args, "%"+f.Query+"%")
+		conds = append(conds, "(username LIKE ? OR email LIKE ?)")
+		args = append(args, "%"+f.Query+"%", "%"+f.Query+"%")
 	}
 	if f.Status != "" {
 		conds = append(conds, "status = ?")
@@ -121,9 +127,9 @@ func userWhere(f store.UserFilter) (string, []any) {
 
 func (s *sqliteStore) UpdateUser(ctx context.Context, u store.User) error {
 	res, err := s.db.ExecContext(ctx,
-		`UPDATE users SET username = ?, password_hash = ?, role = ?, status = ?, updated_at = ?, last_login_at = ?
+		`UPDATE users SET username = ?, email = ?, password_hash = ?, role = ?, status = ?, updated_at = ?, last_login_at = ?
 		 WHERE id = ?`,
-		u.Username, u.PasswordHash, u.Role, u.Status, u.UpdatedAt, u.LastLoginAt, u.ID)
+		u.Username, u.Email, u.PasswordHash, u.Role, u.Status, u.UpdatedAt, u.LastLoginAt, u.ID)
 	if err != nil {
 		if isUniqueViolation(err) {
 			return store.ErrConflict
@@ -378,4 +384,45 @@ func (s *sqliteStore) PurgeIdempotency(ctx context.Context, before int64) error 
 // isUniqueViolation 判断 SQLite UNIQUE 约束冲突（modernc 驱动错误文本）。
 func isUniqueViolation(err error) bool {
 	return err != nil && strings.Contains(strings.ToUpper(err.Error()), "UNIQUE CONSTRAINT")
+}
+
+func (s *sqliteStore) CreatePasswordReset(ctx context.Context, r store.PasswordReset) error {
+	_, err := s.db.ExecContext(ctx,
+		`INSERT INTO password_resets (id, user_id, token_hash, created_at, expires_at, used_at, requested_ip)
+		 VALUES (?, ?, ?, ?, ?, ?, ?)`,
+		r.ID, r.UserID, r.TokenHash, r.CreatedAt, r.ExpiresAt, r.UsedAt, r.RequestedIP)
+	return err
+}
+
+// ConsumePasswordReset 用 UPDATE ... WHERE used_at=0 实现一次性语义：
+// 并发/重放时只有第一个请求能拿到 UsedAt=now 的行。
+func (s *sqliteStore) ConsumePasswordReset(ctx context.Context, tokenHash []byte, now int64) (store.PasswordReset, bool, error) {
+	var (
+		r      store.PasswordReset
+		userID int64
+	)
+	err := s.db.QueryRowContext(ctx,
+		`UPDATE password_resets SET used_at = ?
+		 WHERE token_hash = ? AND used_at = 0 AND expires_at > ?
+		 RETURNING id, user_id, token_hash, created_at, expires_at, used_at, requested_ip`,
+		now, tokenHash, now).
+		Scan(&r.ID, &userID, &r.TokenHash, &r.CreatedAt, &r.ExpiresAt, &r.UsedAt, &r.RequestedIP)
+	if errors.Is(err, sql.ErrNoRows) {
+		return store.PasswordReset{}, false, nil
+	}
+	if err != nil {
+		return store.PasswordReset{}, false, err
+	}
+	r.UserID = uint64(userID)
+	return r, true, nil
+}
+
+func (s *sqliteStore) PurgePasswordResets(ctx context.Context, before int64) error {
+	_, err := s.db.ExecContext(ctx, "DELETE FROM password_resets WHERE expires_at < ?", before)
+	return err
+}
+
+func (s *sqliteStore) DeleteUserPasswordResets(ctx context.Context, userID uint64) error {
+	_, err := s.db.ExecContext(ctx, "DELETE FROM password_resets WHERE user_id = ?", userID)
+	return err
 }

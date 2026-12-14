@@ -48,6 +48,8 @@ cd deploy/docker && ./demo.sh
   IPAM（v4/v6）、密钥轮换与吊销、SQLite 持久化。
 - **中继**：DERP 式 `1B 类型 + 4B 长度` 帧、按节点公钥寻址、令牌离线验签、PeerGone、TLS 可选。
 - **策略与命名**：ACL 规则编译进 netmap、agent 出/入双向执行（默认拒绝）；虚拟域名记录 + hosts 交接。
+- **账户与安全**：管理员/普通用户两级角色、Argon2id 密码、会话吊销；登录失败按账号+IP 限流锁定；
+  密码找回支持一次性令牌与可替换邮件 Sender（默认日志，可配 SMTP）；ACL/DNS/区域变更入审计。
 - **可观测**：control/agent 的 `/metrics`、结构化日志（`-log-level`）。
 - **交付物**：三二进制 CLI、`-version`、release 脚本（4 目标 + SHA256）、Docker compose demo、
   Web 控制台、OpenWrt 打包物料、Android/iOS 客户端（源码 + gomobile 桥接 + 构建脚本）、
@@ -179,6 +181,13 @@ TUN MSS 钳制）与 dnsmasq 接入脚本；产物可用 SDK 构建，或用 `sc
 构建与实测明细、权限/Entitlement 对照、两端后台限制与风险见
 [clients/README.md](clients/README.md)。
 
+真实浏览器 E2E（需要 Chromium；本仓库环境用预装 Chrome 验证）：
+
+```bash
+cd web && npm install
+CHROMIUM_PATH=/opt/google/chrome/chrome ../scripts/e2e-console.sh
+```
+
 ```bash
 # Android（Linux/macOS，需 JDK 17 + SDK + NDK）
 ./clients/android/scripts/build-aar.sh
@@ -231,7 +240,8 @@ compose 自举网络与区域，起 control + relay + agent-a/agent-b（`NET_ADM
 
 - **实现**：需求拆解、包结构、协议实现、测试、文档与脚本均由 AI 生成；每次改动都经过
   `go build`/`go vet`/`go test`/`gofmt`/`golangci-lint`/依赖规则/代码预算/交叉编译的门禁检查。
-- **测试与检查**：当前 14 个测试包、164 条 Go 测试与 23 条 Web 测试通过；
+- **测试与检查**：当前 14 个测试包、173 条 Go 测试、26 条 Web 测试与 4 条 Playwright
+  真实浏览器 E2E 通过；
   密码学基准约 450 MB/s、端到端约 165 MB/s；代码预算 9156/9700 行；
   CI 覆盖构建、测试、lint、预算、交叉编译（含 openwrt mips/mipsle）、
   shell/YAML 静态校验与 release 产物上传。

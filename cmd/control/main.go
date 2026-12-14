@@ -22,6 +22,7 @@ import (
 	"sdwan/internal/auth"
 	"sdwan/internal/control"
 	"sdwan/internal/logging"
+	"sdwan/internal/mail"
 	"sdwan/internal/store"
 	"sdwan/internal/store/sqlite"
 	"sdwan/internal/token"
@@ -93,6 +94,13 @@ func run(ctx context.Context, cfg Config) error {
 		if cfg.AdminToken != "" {
 			slog.Info("legacy admin token enabled")
 		}
+		var sender mail.Sender = mail.LogSender{}
+		if cfg.SMTPAddr != "" {
+			sender = mail.SMTPSender{Addr: cfg.SMTPAddr, User: cfg.SMTPUser, Pass: cfg.SMTPPass, From: cfg.MailFrom}
+			slog.Info("password reset mail via smtp", "addr", cfg.SMTPAddr, "from", cfg.MailFrom)
+		} else {
+			slog.Info("password reset mail via log sender (no smtp configured)")
+		}
 		handler := control.NewAdminHandlerWithOptions(control.AdminOptions{
 			Store:        st,
 			Policy:       policy,
@@ -100,6 +108,7 @@ func run(ctx context.Context, cfg Config) error {
 			Static:       web.FS(),
 			LegacyToken:  cfg.AdminToken,
 			SecureLegacy: true,
+			Mailer:       sender,
 		})
 		go func() {
 			slog.Info("admin console listening", "addr", cfg.AdminListen, "url", adminURL(cfg.AdminListen))

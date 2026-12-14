@@ -37,6 +37,8 @@ Authorization: Bearer <token>
 | 400 | `invalid_request` | 参数/JSON 非法 |
 | 400 | `invalid_username` | 用户名不符合 3-32 位字母数字与 `. _ -` |
 | 400 | `weak_password` | 密码少于 8 位或超过 256 位 |
+| 400 | `invalid_email` | 邮箱格式非法 |
+| 400 | `invalid_token` | 重置令牌无效、过期或已使用 |
 | 401 | `unauthorized` | 未登录、令牌无效或已过期 |
 | 401 | `invalid_credentials` | 用户名或密码错误 |
 | 403 | `forbidden` | 需要管理员权限 |
@@ -48,6 +50,7 @@ Authorization: Bearer <token>
 | 409 | `username_taken` | 用户名已存在 |
 | 409 | `last_admin` | 至少要保留一个启用的管理员 |
 | 409 | `idempotency_conflict` | 幂等键已用于其它请求 |
+| 429 | `too_many_attempts` | 登录/重置申请过于频繁，按 `Retry-After` 重试 |
 | 500 | `internal` | 服务端错误 |
 
 ## 3. 分页
@@ -90,8 +93,20 @@ Idempotency-Key: <客户端生成的唯一字符串，≤128>
 | POST | `/auth/logout` | 登录 | 吊销当前会话 |
 | GET | `/auth/me` | 登录 | 当前用户 |
 | POST | `/auth/password` | 登录 | 修改自己的密码（其它会话失效） |
+| POST | `/auth/password/forgot` | 公开 | 申请一次性重置令牌（`{identifier}`，用户名或邮箱） |
+| POST | `/auth/password/reset` | 公开 | 用令牌重置密码（`{token,newPassword}`） |
 | GET | `/auth/sessions` | 登录 | 自己的会话列表（含 `current`） |
 | DELETE | `/auth/sessions/{id}` | 登录 | 吊销自己的某个会话 |
+
+登录保护（可配置，见 5.3）：
+
+- 按「账号 + IP」双维度统计失败次数，达到阈值后锁定一段时间；
+- 锁定期间即使密码正确也返回 `429 too_many_attempts`，并带 `Retry-After`（秒）；
+- 成功登录会清零对应账号与 IP 的失败计数；
+- 密码重置申请同一 IP 在统计窗口内最多 10 次；
+- 计数为进程内存实现，重启后清零；
+- IP 取 TCP 对端地址；若部署在反向代理后，所有请求会共享代理 IP，需在代理层限流，
+  或在后续版本支持可信 `X-Forwarded-For`。
 
 初始化示例：
 
@@ -114,7 +129,7 @@ TOKEN=$(curl -sS -X POST http://127.0.0.1:8080/api/v1/auth/login \
 | 方法 | 路径 | 说明 |
 | --- | --- | --- |
 | GET | `/users?page=&pageSize=&q=&status=&role=` | 分页/搜索/过滤 |
-| POST | `/users` | 创建用户 `{username,password,role}`，`role` 默认 `user` |
+| POST | `/users` | 创建用户 `{username,email,password,role}`，`email` 可选但找回密码必需 |
 | GET | `/users/{id}` | 用户详情 |
 | PATCH | `/users/{id}` | 修改 `{role?,status?,password?}` |
 | DELETE | `/users/{id}` | 删除用户及其会话 |
@@ -130,7 +145,7 @@ TOKEN=$(curl -sS -X POST http://127.0.0.1:8080/api/v1/auth/login \
 
 | 方法 | 路径 | 说明 |
 | --- | --- | --- |
-| GET | `/settings` | `{siteName, allowRegistration, sessionTTLHours}` |
+| GET | `/settings` | `{siteName, allowRegistration, sessionTTLHours, loginMaxFailures, loginIPMaxFailures, loginWindowMinutes, loginLockMinutes, passwordResetTTLMinutes}` |
 | PUT | `/settings` | 部分更新上述字段 |
 
 ### 5.4 审计（管理员）
@@ -140,9 +155,10 @@ TOKEN=$(curl -sS -X POST http://127.0.0.1:8080/api/v1/auth/login \
 | GET | `/audit?page=&pageSize=&action=&userId=` | 操作记录，倒序 |
 
 记录字段：`id, at, userId, username, action, target, detail, ip, result`。
-覆盖动作：`setup/login/login_failed/logout/register/password_change/
-user_create/user_update/user_disable/user_enable/user_delete/session_revoke/
-sessions_revoke/settings_update`。
+覆盖动作：`setup/login/login_failed/login_blocked/logout/register/password_change/
+password_reset_request/password_reset/user_create/user_update/user_disable/
+user_enable/user_delete/session_revoke/sessions_revoke/settings_update/
+acl_update/dns_update/relay_region_update`。
 
 ### 5.5 概览（登录）
 
@@ -160,7 +176,7 @@ sessions_revoke/settings_update`。
 | `/relay-regions` | 中继区域读写 | 同上 |
 | `/metrics` | Prometheus 指标 | 始终公开 |
 
-旧版接口的错误体仍是纯文本；新代码建议统一使用 API v1。
+旧版写操作（ACL/DNS/区域）会记录审计；错误体已统一为 API v1 的 JSON 错误格式。
 
 ## 7. 权限矩阵
 

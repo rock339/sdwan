@@ -95,3 +95,71 @@ describe("LoginView", () => {
     expect(wrapper.find('[role="alert"]').text()).toContain("用户名或密码错误");
   });
 });
+
+describe("密码找回", () => {
+  it("申请重置并进入令牌输入页", async () => {
+    const store = C.createStore();
+    const fetchImpl = mockFetch([
+      { method: "GET", path: "/api/v1/setup/status", body: { initialized: true } },
+      { method: "POST", path: "/api/v1/auth/password/forgot", status: 204, body: null },
+    ]);
+    const api = C.createAPI(store, fetchImpl);
+    const wrapper = mount(C.components.LoginView, { props: { store, api } });
+    await flushPromises();
+
+    const forgot = wrapper.findAll("button").find((b) => b.text() === "忘记密码");
+    await forgot.trigger("click");
+    await wrapper.find("#forgot-identifier").setValue("admin@example.com");
+    await wrapper.find("button.btn-primary").trigger("click");
+    await flushPromises();
+
+    expect(wrapper.text()).toContain("重置令牌");
+    const call = fetchImpl.calls.find((c) => c.url === "/api/v1/auth/password/forgot");
+    expect(JSON.parse(call.body)).toEqual({ identifier: "admin@example.com" });
+  });
+
+  it("提交令牌与新密码", async () => {
+    const store = C.createStore();
+    const fetchImpl = mockFetch([
+      { method: "GET", path: "/api/v1/setup/status", body: { initialized: true } },
+      { method: "POST", path: "/api/v1/auth/password/reset", status: 204, body: null },
+    ]);
+    const api = C.createAPI(store, fetchImpl);
+    const wrapper = mount(C.components.LoginView, { props: { store, api } });
+    await flushPromises();
+
+    const forgot = wrapper.findAll("button").find((b) => b.text() === "忘记密码");
+    await forgot.trigger("click");
+    const existing = wrapper.findAll("button").find((b) => b.text() === "已有令牌");
+    await existing.trigger("click");
+    await wrapper.find("#reset-token").setValue("tok-reset");
+    await wrapper.find("#reset-password").setValue("new-pass-123");
+    await wrapper.find("#reset-confirm").setValue("new-pass-123");
+    await wrapper.find("button.btn-primary").trigger("click");
+    await flushPromises();
+
+    const call = fetchImpl.calls.find((c) => c.url === "/api/v1/auth/password/reset");
+    expect(JSON.parse(call.body)).toEqual({ token: "tok-reset", newPassword: "new-pass-123" });
+  });
+
+  it("新密码不一致时不提交", async () => {
+    const store = C.createStore();
+    const fetchImpl = mockFetch([{ method: "GET", path: "/api/v1/setup/status", body: { initialized: true } }]);
+    const api = C.createAPI(store, fetchImpl);
+    const wrapper = mount(C.components.LoginView, { props: { store, api } });
+    await flushPromises();
+
+    const forgot = wrapper.findAll("button").find((b) => b.text() === "忘记密码");
+    await forgot.trigger("click");
+    const existing = wrapper.findAll("button").find((b) => b.text() === "已有令牌");
+    await existing.trigger("click");
+    await wrapper.find("#reset-token").setValue("tok-reset");
+    await wrapper.find("#reset-password").setValue("new-pass-123");
+    await wrapper.find("#reset-confirm").setValue("different-123");
+    await wrapper.find("button.btn-primary").trigger("click");
+    await flushPromises();
+
+    expect(wrapper.text()).toContain("两次输入的新密码不一致");
+    expect(fetchImpl.calls.some((c) => c.url === "/api/v1/auth/password/reset")).toBe(false);
+  });
+});

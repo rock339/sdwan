@@ -53,15 +53,16 @@ describe("UsersPage", () => {
     await wrapper.find("button.btn-primary").trigger("click");
     const fields = wrapper.findAll(".modal .field");
     await fields[0].setValue("bob");
-    await fields[1].setValue("bob-pass-1");
-    await fields[2].setValue("user");
+    await fields[1].setValue("bob@example.com");
+    await fields[2].setValue("bob-pass-1");
+    await fields[3].setValue("user");
     const createBtn = wrapper.findAll(".modal button").find((b) => b.text() === "创建");
     await createBtn.trigger("click");
     await flushPromises();
 
     const post = fetchImpl.calls.find((c) => c.method === "POST");
     expect(post.headers["Idempotency-Key"]).toBeTruthy();
-    expect(JSON.parse(post.body)).toMatchObject({ username: "bob", role: "user" });
+    expect(JSON.parse(post.body)).toMatchObject({ username: "bob", email: "bob@example.com", role: "user" });
     expect(fetchImpl.calls.filter((c) => c.method === "GET").length).toBeGreaterThanOrEqual(2);
   });
 

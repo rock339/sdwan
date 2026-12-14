@@ -2,7 +2,10 @@
 
 package main
 
-import "flag"
+import (
+	"flag"
+	"fmt"
+)
 
 // Config 是 control 进程的启动配置。
 type Config struct {
@@ -15,7 +18,12 @@ type Config struct {
 	// AdminUser/AdminPassword 用于非交互初始化首个管理员（仅当库中没有任何用户时生效）。
 	AdminUser     string
 	AdminPassword string
-	LogLevel      string
+	// SMTP 配置；Addr 为空时密码找回邮件写入日志（LogSender）。
+	SMTPAddr string
+	SMTPUser string
+	SMTPPass string
+	MailFrom string
+	LogLevel string
 }
 
 func loadConfig(args []string) (Config, error) {
@@ -29,6 +37,10 @@ func loadConfig(args []string) (Config, error) {
 	fs.StringVar(&cfg.AdminToken, "admin-token", "", "兼容用的管理服务令牌（具备管理员权限）")
 	fs.StringVar(&cfg.AdminUser, "admin-user", "", "首个管理员用户名（可选，仅首次启动生效）")
 	fs.StringVar(&cfg.AdminPassword, "admin-password", "", "首个管理员密码（可选，仅首次启动生效）")
+	fs.StringVar(&cfg.SMTPAddr, "smtp-addr", "", "SMTP 地址 host:port；为空时密码找回邮件写入日志")
+	fs.StringVar(&cfg.SMTPUser, "smtp-user", "", "SMTP 用户名（可选）")
+	fs.StringVar(&cfg.SMTPPass, "smtp-pass", "", "SMTP 密码（可选）")
+	fs.StringVar(&cfg.MailFrom, "mail-from", "", "发件人地址（配置 SMTP 时必填）")
 	fs.StringVar(&cfg.LogLevel, "log-level", "info", "日志级别：debug/info/warn/error")
 
 	if err := fs.Parse(args); err != nil {
@@ -36,6 +48,9 @@ func loadConfig(args []string) (Config, error) {
 	}
 	if (cfg.AdminUser == "") != (cfg.AdminPassword == "") {
 		return Config{}, flag.ErrHelp
+	}
+	if cfg.SMTPAddr != "" && cfg.MailFrom == "" {
+		return Config{}, fmt.Errorf("-smtp-addr 需要同时提供 -mail-from")
 	}
 	return cfg, nil
 }

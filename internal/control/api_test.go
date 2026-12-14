@@ -2,24 +2,41 @@ package control
 
 import (
 	"bytes"
+	"context"
 	"encoding/json"
 	"fmt"
 	"io"
 	"net/http"
 	"net/http/httptest"
 	"path/filepath"
+	"regexp"
 	"strings"
 	"testing"
+	"time"
 
+	"sdwan/internal/auth"
+	"sdwan/internal/mail"
+	"sdwan/internal/store"
 	"sdwan/internal/store/sqlite"
 )
 
 // 管理面 API 与账户体系测试：覆盖初始化、登录、会话、权限边界、分页、幂等与审计。
 // 使用真实 SQLite（临时文件），不 mock 存储层，保证迁移与 SQL 一起被测到。
 
+type fakeClock struct {
+	at time.Time
+}
+
+func (c *fakeClock) Now() time.Time { return c.at }
+
+func (c *fakeClock) Advance(d time.Duration) { c.at = c.at.Add(d) }
+
 type apiEnv struct {
-	t   *testing.T
-	srv *httptest.Server
+	t      *testing.T
+	srv    *httptest.Server
+	acct   store.Accounts
+	mailer *mail.FakeSender
+	clock  *fakeClock
 }
 
 func newAPIEnv(t *testing.T) *apiEnv {
@@ -28,17 +45,25 @@ func newAPIEnv(t *testing.T) *apiEnv {
 	if err != nil {
 		t.Fatalf("open store: %v", err)
 	}
+	acct, ok := st.(store.Accounts)
+	if !ok {
+		t.Fatal("sqlite store 未实现 Accounts")
+	}
+	clock := &fakeClock{at: time.Unix(1_700_000_000, 0)}
+	mailer := &mail.FakeSender{}
 	handler := NewAdminHandlerWithOptions(AdminOptions{
 		Store:        st,
 		Policy:       NewPolicyStore(),
 		SecureLegacy: true,
+		Mailer:       mailer,
+		Now:          clock.Now,
 	})
 	srv := httptest.NewServer(handler)
 	t.Cleanup(func() {
 		srv.Close()
 		_ = st.Close()
 	})
-	return &apiEnv{t: t, srv: srv}
+	return &apiEnv{t: t, srv: srv, acct: acct, mailer: mailer, clock: clock}
 }
 
 func (e *apiEnv) do(method, path string, body any, token string, headers map[string]string) (int, []byte, http.Header) {
@@ -487,5 +512,232 @@ func TestAPIErrorsAreJSON(t *testing.T) {
 	}
 	if hdr.Get("X-Request-Id") == "" {
 		t.Fatalf("缺少 X-Request-Id")
+	}
+}
+
+func TestLoginLockoutAndCooldown(t *testing.T) {
+	e := newAPIEnv(t)
+	e.setupAdmin()
+
+	// 默认阈值 5 次：前 4 次 401，第 5 次触发锁定 429。
+	for i := 0; i < 4; i++ {
+		code, raw, _ := e.do(http.MethodPost, "/api/v1/auth/login",
+			map[string]string{"username": "admin", "password": "wrong-pass"}, "", nil)
+		if code != http.StatusUnauthorized || e.errCode(raw) != "invalid_credentials" {
+			t.Fatalf("第 %d 次失败: %d %s", i+1, code, raw)
+		}
+	}
+	code, raw, hdr := e.do(http.MethodPost, "/api/v1/auth/login",
+		map[string]string{"username": "admin", "password": "wrong-pass"}, "", nil)
+	if code != http.StatusTooManyRequests || e.errCode(raw) != "too_many_attempts" {
+		t.Fatalf("第 5 次失败应锁定: %d %s", code, raw)
+	}
+	if hdr.Get("Retry-After") == "" {
+		t.Fatal("锁定响应缺少 Retry-After")
+	}
+
+	// 冷却期内即使密码正确也拒绝。
+	code, raw, _ = e.do(http.MethodPost, "/api/v1/auth/login",
+		map[string]string{"username": "admin", "password": "admin-pass-1"}, "", nil)
+	if code != http.StatusTooManyRequests || e.errCode(raw) != "too_many_attempts" {
+		t.Fatalf("锁定期间正确密码: %d %s", code, raw)
+	}
+
+	// 冷却结束（默认 15 分钟）后恢复。
+	e.clock.Advance(16 * time.Minute)
+	code, raw, _ = e.do(http.MethodPost, "/api/v1/auth/login",
+		map[string]string{"username": "admin", "password": "admin-pass-1"}, "", nil)
+	if code != http.StatusOK {
+		t.Fatalf("冷却后登录失败: %d %s", code, raw)
+	}
+}
+
+func TestLoginLimitSettingsAreConfigurable(t *testing.T) {
+	e := newAPIEnv(t)
+	admin := e.setupAdmin()
+
+	code, raw, _ := e.do(http.MethodPut, "/api/v1/settings", map[string]any{
+		"loginMaxFailures": 2, "loginLockMinutes": 1, "loginWindowMinutes": 5, "loginIPMaxFailures": 100,
+	}, admin, nil)
+	out := e.mustJSON(code, raw, http.StatusOK)
+	if out["loginMaxFailures"].(float64) != 2 || out["loginLockMinutes"].(float64) != 1 {
+		t.Fatalf("设置未生效: %s", raw)
+	}
+
+	for i := 0; i < 2; i++ {
+		code, _, _ = e.do(http.MethodPost, "/api/v1/auth/login",
+			map[string]string{"username": "admin", "password": "bad-pass"}, "", nil)
+	}
+	if code != http.StatusTooManyRequests {
+		t.Fatalf("自定义阈值未触发锁定: %d", code)
+	}
+	e.clock.Advance(2 * time.Minute)
+	code, raw, _ = e.do(http.MethodPost, "/api/v1/auth/login",
+		map[string]string{"username": "admin", "password": "admin-pass-1"}, "", nil)
+	if code != http.StatusOK {
+		t.Fatalf("自定义冷却后登录失败: %d %s", code, raw)
+	}
+}
+
+func TestPasswordResetFlow(t *testing.T) {
+	e := newAPIEnv(t)
+
+	code, raw, _ := e.do(http.MethodPost, "/api/v1/setup", map[string]string{
+		"username": "admin", "email": "admin@example.com", "password": "admin-pass-1",
+	}, "", nil)
+	e.mustJSON(code, raw, http.StatusCreated)
+
+	// 未知账号同样 204，且不发邮件（防枚举）。
+	before := len(e.mailer.Messages)
+	code, _, _ = e.do(http.MethodPost, "/api/v1/auth/password/forgot", map[string]string{"identifier": "nobody"}, "", nil)
+	if code != http.StatusNoContent || len(e.mailer.Messages) != before {
+		t.Fatalf("未知账号: %d mails=%d", code, len(e.mailer.Messages))
+	}
+
+	code, _, _ = e.do(http.MethodPost, "/api/v1/auth/password/forgot", map[string]string{"identifier": "admin"}, "", nil)
+	if code != http.StatusNoContent {
+		t.Fatalf("申请重置: %d", code)
+	}
+	msg, err := e.mailer.Last()
+	if err != nil {
+		t.Fatalf("未发送邮件: %v", err)
+	}
+	if msg.To != "admin@example.com" {
+		t.Fatalf("收件人 = %q", msg.To)
+	}
+	m := regexp.MustCompile("令牌：([A-Za-z0-9_-]+)").FindStringSubmatch(msg.Text)
+	if len(m) != 2 {
+		t.Fatalf("邮件缺少令牌: %s", msg.Text)
+	}
+	resetToken := m[1]
+
+	code, raw, _ = e.do(http.MethodPost, "/api/v1/auth/password/reset",
+		map[string]string{"token": resetToken, "newPassword": "new-pass-123"}, "", nil)
+	if code != http.StatusNoContent {
+		t.Fatalf("重置密码: %d %s", code, raw)
+	}
+
+	code, _, _ = e.do(http.MethodPost, "/api/v1/auth/login",
+		map[string]string{"username": "admin", "password": "admin-pass-1"}, "", nil)
+	if code != http.StatusUnauthorized {
+		t.Fatalf("旧密码仍可登录: %d", code)
+	}
+	code, raw, _ = e.do(http.MethodPost, "/api/v1/auth/login",
+		map[string]string{"username": "admin", "password": "new-pass-123"}, "", nil)
+	loginOut := e.mustJSON(code, raw, http.StatusOK)
+	newAdmin, _ := loginOut["token"].(string)
+
+	// 重放同一令牌被拒绝。
+	code, raw, _ = e.do(http.MethodPost, "/api/v1/auth/password/reset",
+		map[string]string{"token": resetToken, "newPassword": "another-pass-1"}, "", nil)
+	if code != http.StatusBadRequest || e.errCode(raw) != "invalid_token" {
+		t.Fatalf("令牌重放: %d %s", code, raw)
+	}
+
+	// 审计包含申请与重置。
+	code, raw, _ = e.do(http.MethodGet, "/api/v1/audit?action=password_reset", nil, newAdmin, nil)
+	out2 := e.mustJSON(code, raw, http.StatusOK)
+	if out2["total"].(float64) != 1 {
+		t.Fatalf("缺少重置审计: %s", raw)
+	}
+	code, raw, _ = e.do(http.MethodGet, "/api/v1/audit?action=password_reset_request", nil, newAdmin, nil)
+	out2 = e.mustJSON(code, raw, http.StatusOK)
+	if out2["total"].(float64) < 1 {
+		t.Fatalf("缺少申请审计: %s", raw)
+	}
+}
+
+func TestPasswordResetExpiredAndUsedTokens(t *testing.T) {
+	e := newAPIEnv(t)
+	admin := e.setupAdmin()
+	_ = admin
+
+	plain, hash, err := auth.NewToken()
+	if err != nil {
+		t.Fatal(err)
+	}
+	id, _ := auth.NewID()
+	now := e.clock.Now()
+	if err := e.acct.CreatePasswordReset(context.Background(), store.PasswordReset{
+		ID: id, UserID: 1, TokenHash: hash,
+		CreatedAt: now.Add(-time.Hour).Unix(), ExpiresAt: now.Add(-time.Minute).Unix(),
+	}); err != nil {
+		t.Fatal(err)
+	}
+	code, raw, _ := e.do(http.MethodPost, "/api/v1/auth/password/reset",
+		map[string]string{"token": plain, "newPassword": "new-pass-123"}, "", nil)
+	if code != http.StatusBadRequest || e.errCode(raw) != "invalid_token" {
+		t.Fatalf("过期令牌: %d %s", code, raw)
+	}
+
+	// 已使用令牌同样拒绝。
+	plain2, hash2, _ := auth.NewToken()
+	id2, _ := auth.NewID()
+	_ = e.acct.CreatePasswordReset(context.Background(), store.PasswordReset{
+		ID: id2, UserID: 1, TokenHash: hash2,
+		CreatedAt: now.Unix(), ExpiresAt: now.Add(time.Hour).Unix(),
+	})
+	code, _, _ = e.do(http.MethodPost, "/api/v1/auth/password/reset",
+		map[string]string{"token": plain2, "newPassword": "new-pass-123"}, "", nil)
+	if code != http.StatusNoContent {
+		t.Fatalf("首次使用令牌: %d", code)
+	}
+	code, raw, _ = e.do(http.MethodPost, "/api/v1/auth/password/reset",
+		map[string]string{"token": plain2, "newPassword": "new-pass-456"}, "", nil)
+	if code != http.StatusBadRequest || e.errCode(raw) != "invalid_token" {
+		t.Fatalf("已用令牌重放: %d %s", code, raw)
+	}
+}
+
+func TestLegacyAuditAndUnifiedErrors(t *testing.T) {
+	e := newAPIEnv(t)
+	admin := e.setupAdmin()
+
+	code, raw, _ := e.do(http.MethodPut, "/acl", map[string]any{
+		"netId": 1, "rules": []any{map[string]any{"Src": "10.0.0.0/24", "Dst": "10.0.1.0/24", "Proto": 6}},
+	}, admin, nil)
+	if code != http.StatusNoContent {
+		t.Fatalf("ACL 写入: %d %s", code, raw)
+	}
+	code, raw, _ = e.do(http.MethodPut, "/dns", map[string]any{
+		"netId": 1, "records": []any{map[string]any{"Name": "nas.sdwan", "Addrs": []string{"10.0.0.2"}}},
+	}, admin, nil)
+	if code != http.StatusNoContent {
+		t.Fatalf("DNS 写入: %d %s", code, raw)
+	}
+	code, raw, _ = e.do(http.MethodPut, "/relay-regions", map[string]any{
+		"id": 2, "name": "home", "hosts": []string{"relay:443"},
+	}, admin, nil)
+	if code != http.StatusNoContent {
+		t.Fatalf("区域写入: %d %s", code, raw)
+	}
+
+	for _, action := range []string{"acl_update", "dns_update", "relay_region_update"} {
+		code, raw, _ = e.do(http.MethodGet, "/api/v1/audit?action="+action, nil, admin, nil)
+		out := e.mustJSON(code, raw, http.StatusOK)
+		if out["total"].(float64) != 1 {
+			t.Fatalf("%s 审计缺失: %s", action, raw)
+		}
+		item := out["items"].([]any)[0].(map[string]any)
+		if item["username"] != "admin" || item["ip"] == "" {
+			t.Fatalf("%s 审计内容异常: %v", action, item)
+		}
+	}
+
+	// 旧版接口错误统一 JSON + Request-Id。
+	code, raw, hdr := e.do(http.MethodPut, "/relay-regions", "not-an-object", admin, nil)
+	if code != http.StatusBadRequest || e.errCode(raw) != "invalid_request" {
+		t.Fatalf("非法 JSON: %d %s", code, raw)
+	}
+	if !strings.HasPrefix(hdr.Get("Content-Type"), "application/json") || hdr.Get("X-Request-Id") == "" {
+		t.Fatalf("错误响应头不符合约定: %v", hdr)
+	}
+	code, raw, _ = e.do(http.MethodPost, "/devices", nil, admin, nil)
+	if code != http.StatusMethodNotAllowed || e.errCode(raw) != "method_not_allowed" {
+		t.Fatalf("方法错误: %d %s", code, raw)
+	}
+	code, raw, _ = e.do(http.MethodGet, "/devices", nil, "", nil)
+	if code != http.StatusUnauthorized || e.errCode(raw) != "unauthorized" {
+		t.Fatalf("未登录旧接口: %d %s", code, raw)
 	}
 }

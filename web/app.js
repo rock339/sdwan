@@ -130,6 +130,12 @@
       changePassword: function (oldPassword, newPassword) {
         return request(API + "/auth/password", { method: "POST", body: { oldPassword: oldPassword, newPassword: newPassword } });
       },
+      forgotPassword: function (identifier) {
+        return request(API + "/auth/password/forgot", { method: "POST", body: { identifier: identifier } });
+      },
+      resetPassword: function (token, newPassword) {
+        return request(API + "/auth/password/reset", { method: "POST", body: { token: token, newPassword: newPassword } });
+      },
       sessions: function () { return request(API + "/auth/sessions"); },
       revokeSession: function (id) { return request(API + "/auth/sessions/" + encodeURIComponent(id), { method: "DELETE" }); },
 
@@ -171,11 +177,28 @@
   var LoginView = {
     props: ["store", "api"],
     data: function () {
-      return { mode: "login", username: "", password: "", confirm: "", siteName: "", error: "", busy: false };
+      return {
+        mode: "login",
+        username: "",
+        email: "",
+        password: "",
+        confirm: "",
+        siteName: "",
+        identifier: "",
+        resetToken: "",
+        notice: "",
+        error: "",
+        busy: false,
+      };
     },
     computed: {
-      isSetup: function () { return !this.store.initialized || this.mode === "setup"; },
-      title: function () { return this.isSetup ? "初始化管理员" : "登录控制台"; },
+      isSetup: function () { return this.mode === "setup"; },
+      title: function () {
+        if (this.mode === "setup") return "初始化管理员";
+        if (this.mode === "forgot") return "找回密码";
+        if (this.mode === "reset") return "重置密码";
+        return "登录控制台";
+      },
     },
     mounted: async function () {
       try {
@@ -189,15 +212,19 @@
       }
     },
     methods: {
-      toggleMode: function () { this.mode = this.mode === "login" ? "setup" : "login"; },
+      switchMode: function (mode) {
+        this.mode = mode;
+        this.error = "";
+        this.notice = "";
+      },
       submit: async function () {
         this.error = "";
-        if (this.isSetup) {
+        if (this.mode === "setup") {
           if (this.password !== this.confirm) { this.error = "两次输入的密码不一致"; return; }
           if (this.password.length < 8) { this.error = "密码至少 8 位"; return; }
           this.busy = true;
           try {
-            await this.api.setup({ username: this.username, password: this.password, siteName: this.siteName });
+            await this.api.setup({ username: this.username, email: this.email, password: this.password, siteName: this.siteName });
             this.api.say("初始化完成", "info");
           } catch (e) { this.error = e.message; } finally { this.busy = false; }
           return;
@@ -216,6 +243,31 @@
           this.api.say("注册成功", "info");
         } catch (e) { this.error = e.message; } finally { this.busy = false; }
       },
+      sendReset: async function () {
+        this.error = "";
+        this.notice = "";
+        if (!this.identifier) { this.error = "请输入用户名或邮箱"; return; }
+        this.busy = true;
+        try {
+          await this.api.forgotPassword(this.identifier);
+          this.notice = "如果账户存在且已绑定邮箱，重置令牌已发送。请查收邮件后在此输入令牌。";
+          this.mode = "reset";
+        } catch (e) { this.error = e.message; } finally { this.busy = false; }
+      },
+      doReset: async function () {
+        this.error = "";
+        if (this.password !== this.confirm) { this.error = "两次输入的新密码不一致"; return; }
+        this.busy = true;
+        try {
+          await this.api.resetPassword(this.resetToken, this.password);
+          this.mode = "login";
+          this.password = "";
+          this.confirm = "";
+          this.resetToken = "";
+          this.notice = "";
+          this.api.say("密码已重置，请使用新密码登录", "info");
+        } catch (e) { this.error = e.message; } finally { this.busy = false; }
+      },
     },
     template: `
 <div class="auth-wrap">
@@ -225,32 +277,72 @@
       <span class="badge" data-state="online">控制台</span>
     </div>
     <h1 class="auth-title">{{ title }}</h1>
-    <p class="hint" v-if="isSetup">首次启动需要创建管理员账户；凭据只保存在本机 SQLite（Argon2id 哈希）。</p>
-    <p class="hint" v-else>使用管理员为你创建的账户登录。</p>
 
-    <label class="form-label" for="auth-username">用户名</label>
-    <input id="auth-username" class="field" v-model="username" autocomplete="username" placeholder="admin" />
-
-    <label class="form-label" for="auth-password">密码</label>
-    <input id="auth-password" class="field" type="password" v-model="password"
-      :autocomplete="isSetup ? 'new-password' : 'current-password'" placeholder="至少 8 位" />
-
-    <template v-if="isSetup">
-      <label class="form-label" for="auth-confirm">确认密码</label>
-      <input id="auth-confirm" class="field" type="password" v-model="confirm" autocomplete="new-password" />
-      <label class="form-label" for="auth-site">站点名称（可选）</label>
-      <input id="auth-site" class="field" v-model="siteName" placeholder="SD-WAN 控制台" />
+    <template v-if="mode === 'forgot'">
+      <p class="hint">输入用户名或已绑定邮箱，系统会发送一次性重置令牌（默认写入服务日志/SMTP）。</p>
+      <label class="form-label" for="forgot-identifier">用户名或邮箱</label>
+      <input id="forgot-identifier" class="field" v-model="identifier" autocomplete="username" />
+      <p v-if="error" class="form-error" role="alert">{{ error }}</p>
+      <button class="btn btn-primary btn-block" :disabled="busy" @click="sendReset">
+        {{ busy ? '发送中…' : '发送重置令牌' }}
+      </button>
+      <div class="auth-foot">
+        <button class="link-btn" @click="switchMode('login')">返回登录</button>
+        <button class="link-btn" @click="switchMode('reset')">已有令牌</button>
+      </div>
     </template>
 
-    <p v-if="error" class="form-error" role="alert">{{ error }}</p>
-    <button class="btn btn-primary btn-block" :disabled="busy" @click="submit">
-      {{ busy ? '请稍候…' : (isSetup ? '创建管理员并登录' : '登录') }}
-    </button>
+    <template v-else-if="mode === 'reset'">
+      <p class="hint" v-if="notice">{{ notice }}</p>
+      <label class="form-label" for="reset-token">重置令牌</label>
+      <input id="reset-token" class="field mono" v-model="resetToken" autocomplete="one-time-code" />
+      <label class="form-label" for="reset-password">新密码</label>
+      <input id="reset-password" class="field" type="password" v-model="password" autocomplete="new-password" placeholder="至少 8 位" />
+      <label class="form-label" for="reset-confirm">确认新密码</label>
+      <input id="reset-confirm" class="field" type="password" v-model="confirm" autocomplete="new-password" />
+      <p v-if="error" class="form-error" role="alert">{{ error }}</p>
+      <button class="btn btn-primary btn-block" :disabled="busy" @click="doReset">
+        {{ busy ? '提交中…' : '重置密码' }}
+      </button>
+      <div class="auth-foot">
+        <button class="link-btn" @click="switchMode('login')">返回登录</button>
+        <button class="link-btn" @click="switchMode('forgot')">重新申请</button>
+      </div>
+    </template>
 
-    <div class="auth-foot">
-      <button v-if="isSetup && store.initialized" class="link-btn" @click="toggleMode">返回登录</button>
-      <button v-if="store.allowRegistration && !isSetup" class="link-btn" @click="register">注册新账户</button>
-    </div>
+    <template v-else>
+      <p class="hint" v-if="isSetup">首次启动需要创建管理员账户；凭据只保存在本机 SQLite（Argon2id 哈希）。</p>
+      <p class="hint" v-else>使用管理员为你创建的账户登录。</p>
+
+      <label class="form-label" for="auth-username">用户名</label>
+      <input id="auth-username" class="field" v-model="username" autocomplete="username" placeholder="admin" />
+
+      <template v-if="isSetup">
+        <label class="form-label" for="auth-email">邮箱（可选，用于找回密码）</label>
+        <input id="auth-email" class="field" type="email" v-model="email" autocomplete="email" />
+      </template>
+
+      <label class="form-label" for="auth-password">密码</label>
+      <input id="auth-password" class="field" type="password" v-model="password"
+        :autocomplete="isSetup ? 'new-password' : 'current-password'" placeholder="至少 8 位" />
+
+      <template v-if="isSetup">
+        <label class="form-label" for="auth-confirm">确认密码</label>
+        <input id="auth-confirm" class="field" type="password" v-model="confirm" autocomplete="new-password" />
+        <label class="form-label" for="auth-site">站点名称（可选）</label>
+        <input id="auth-site" class="field" v-model="siteName" placeholder="SD-WAN 控制台" />
+      </template>
+
+      <p v-if="error" class="form-error" role="alert">{{ error }}</p>
+      <button class="btn btn-primary btn-block" :disabled="busy" @click="submit">
+        {{ busy ? '请稍候…' : (isSetup ? '创建管理员并登录' : '登录') }}
+      </button>
+
+      <div class="auth-foot">
+        <button v-if="!isSetup" class="link-btn" @click="switchMode('forgot')">忘记密码</button>
+        <button v-if="store.allowRegistration && !isSetup" class="link-btn" @click="register">注册新账户</button>
+      </div>
+    </template>
   </div>
 </div>`,
   };
@@ -500,9 +592,12 @@
         this.busy = true;
         try {
           var key = "user-" + Date.now() + "-" + Math.random().toString(36).slice(2, 8);
-          await this.api.createUser({ username: this.form.username, password: this.form.password, role: this.form.role }, key);
+          await this.api.createUser({
+            username: this.form.username, email: this.form.email,
+            password: this.form.password, role: this.form.role,
+          }, key);
           this.showCreate = false;
-          this.form = { username: "", password: "", role: "user" };
+          this.form = { username: "", email: "", password: "", role: "user" };
           this.api.say("用户已创建", "info");
           await this.load();
         } catch (e) { this.error = e.message; } finally { this.busy = false; }
@@ -517,6 +612,16 @@
         } catch (e) { this.error = e.message; }
       },
       openReset: function (u) { this.resetTarget = u; this.resetPassword = ""; },
+      openEmail: function (u) { this.emailTarget = u; this.emailValue = u.email || ""; },
+      saveEmail: async function () {
+        this.error = "";
+        try {
+          await this.api.patchUser(this.emailTarget.id, { email: this.emailValue }, "email-" + this.emailTarget.id + "-" + Date.now());
+          this.api.say("邮箱已更新", "info");
+          this.emailTarget = null;
+          await this.load();
+        } catch (e) { this.error = e.message; }
+      },
       doReset: async function () {
         if (this.resetPassword.length < 8) { this.error = "密码至少 8 位"; return; }
         try {
@@ -562,22 +667,24 @@
 
   <p v-if="error" class="form-error">{{ error }}</p>
   <table class="data">
-    <thead><tr><th>ID</th><th>用户名</th><th>角色</th><th>状态</th><th>最后登录</th><th>操作</th></tr></thead>
+    <thead><tr><th>ID</th><th>用户名</th><th>邮箱</th><th>角色</th><th>状态</th><th>最后登录</th><th>操作</th></tr></thead>
     <tbody>
       <tr v-for="u in items" :key="u.id">
         <td class="num">{{ u.id }}</td>
         <td>{{ u.username }} <span v-if="isSelf(u)" class="hint">（当前）</span></td>
+        <td class="hint">{{ u.email || '—' }}</td>
         <td>{{ u.role === 'admin' ? '管理员' : '普通用户' }}</td>
         <td><span class="badge" :data-state="u.status === 'active' ? 'online' : 'offline'">{{ u.status === 'active' ? '启用' : '停用' }}</span></td>
         <td class="hint">{{ fmtTs(u.lastLoginAt) }}</td>
         <td class="actions">
           <button class="link-btn" @click="toggleStatus(u)" :disabled="isSelf(u)">{{ u.status === 'active' ? '停用' : '启用' }}</button>
           <button class="link-btn" @click="openReset(u)">重置密码</button>
+          <button class="link-btn" @click="openEmail(u)">邮箱</button>
           <button class="link-btn" @click="revokeSessions(u)">吊销会话</button>
           <button class="link-btn danger" @click="remove(u)" :disabled="isSelf(u)">删除</button>
         </td>
       </tr>
-      <tr v-if="!items.length"><td colspan="6" class="hint">没有匹配的用户</td></tr>
+      <tr v-if="!items.length"><td colspan="7" class="hint">没有匹配的用户</td></tr>
     </tbody>
   </table>
 
@@ -592,6 +699,8 @@
       <h3 class="section-title">新建用户</h3>
       <label class="form-label">用户名</label>
       <input class="field" v-model="form.username" placeholder="3-32 位字母数字" />
+      <label class="form-label">邮箱（可选，用于找回密码）</label>
+      <input class="field" type="email" v-model="form.email" placeholder="user@example.com" />
       <label class="form-label">初始密码</label>
       <input class="field" type="password" v-model="form.password" placeholder="至少 8 位" />
       <label class="form-label">角色</label>
@@ -601,6 +710,17 @@
       <div class="form-row section-gap">
         <button class="btn btn-primary" :disabled="busy" @click="create">创建</button>
         <button class="btn" @click="showCreate = false">取消</button>
+      </div>
+    </div>
+  </div>
+
+  <div v-if="emailTarget" class="modal-mask" @click.self="emailTarget = null">
+    <div class="modal" role="dialog" aria-label="修改邮箱">
+      <h3 class="section-title">修改邮箱：{{ emailTarget.username }}</h3>
+      <input class="field" type="email" v-model="emailValue" placeholder="user@example.com" />
+      <div class="form-row section-gap">
+        <button class="btn btn-primary" @click="saveEmail">保存</button>
+        <button class="btn" @click="emailTarget = null">取消</button>
       </div>
     </div>
   </div>
@@ -627,7 +747,12 @@
       load: async function () {
         try {
           var out = await this.api.settings();
-          this.form = { siteName: out.siteName, allowRegistration: out.allowRegistration, sessionTTLHours: out.sessionTTLHours };
+          this.form = {
+            siteName: out.siteName, allowRegistration: out.allowRegistration, sessionTTLHours: out.sessionTTLHours,
+            loginMaxFailures: out.loginMaxFailures, loginIPMaxFailures: out.loginIPMaxFailures,
+            loginWindowMinutes: out.loginWindowMinutes, loginLockMinutes: out.loginLockMinutes,
+            passwordResetTTLMinutes: out.passwordResetTTLMinutes,
+          };
           this.store.siteName = out.siteName;
           this.loaded = true;
         } catch (e) { this.error = e.message; }
@@ -637,7 +762,12 @@
         this.busy = true;
         try {
           var out = await this.api.saveSettings(this.form, "settings-" + Date.now());
-          this.form = { siteName: out.siteName, allowRegistration: out.allowRegistration, sessionTTLHours: out.sessionTTLHours };
+          this.form = {
+            siteName: out.siteName, allowRegistration: out.allowRegistration, sessionTTLHours: out.sessionTTLHours,
+            loginMaxFailures: out.loginMaxFailures, loginIPMaxFailures: out.loginIPMaxFailures,
+            loginWindowMinutes: out.loginWindowMinutes, loginLockMinutes: out.loginLockMinutes,
+            passwordResetTTLMinutes: out.passwordResetTTLMinutes,
+          };
           this.store.siteName = out.siteName;
           this.api.say("设置已保存", "info");
         } catch (e) { this.error = e.message; } finally { this.busy = false; }
@@ -656,6 +786,29 @@
       <input type="checkbox" v-model="form.allowRegistration" />
       <span>允许自助注册（注册账户默认角色为普通用户）</span>
     </label>
+    <h3 class="section-title section-gap">登录保护</h3>
+    <div class="form-grid">
+      <div>
+        <label class="form-label">账号失败阈值（次）</label>
+        <input class="field mono" type="number" min="1" max="100" v-model.number="form.loginMaxFailures" />
+      </div>
+      <div>
+        <label class="form-label">IP 失败阈值（次）</label>
+        <input class="field mono" type="number" min="1" max="1000" v-model.number="form.loginIPMaxFailures" />
+      </div>
+      <div>
+        <label class="form-label">统计窗口（分钟）</label>
+        <input class="field mono" type="number" min="1" max="1440" v-model.number="form.loginWindowMinutes" />
+      </div>
+      <div>
+        <label class="form-label">冷却时长（分钟）</label>
+        <input class="field mono" type="number" min="1" max="1440" v-model.number="form.loginLockMinutes" />
+      </div>
+      <div>
+        <label class="form-label">重置令牌有效期（分钟）</label>
+        <input class="field mono" type="number" min="5" max="1440" v-model.number="form.passwordResetTTLMinutes" />
+      </div>
+    </div>
     <div class="form-row section-gap">
       <button class="btn btn-primary" :disabled="busy" @click="save">保存设置</button>
     </div>

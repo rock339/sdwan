@@ -1,6 +1,7 @@
 package control
 
 import (
+	"context"
 	"crypto/subtle"
 	"encoding/hex"
 	"encoding/json"
@@ -9,7 +10,9 @@ import (
 	"net/http"
 	"strconv"
 	"strings"
+	"time"
 
+	"sdwan/internal/mail"
 	"sdwan/internal/metrics"
 	"sdwan/internal/proto"
 	"sdwan/internal/store"
@@ -28,6 +31,10 @@ type AdminOptions struct {
 	// SecureLegacy 为 true 时，旧版 REST 在系统初始化后要求登录；
 	// 为 false 时保持历史行为（空令牌即放行），仅用于兼容既有调用方。
 	SecureLegacy bool
+	// Mailer 是密码找回的邮件发送器；为空时使用日志发送器。
+	Mailer mail.Sender
+	// Now 仅用于测试注入时钟；为空时使用 time.Now。
+	Now func() time.Time
 }
 
 // NewAdminHandler 保持历史签名：不强制登录、不挂载 API v1。
@@ -52,12 +59,42 @@ func NewAdminHandlerWithOptions(o AdminOptions) http.Handler {
 	acct, _ := o.Store.(store.Accounts)
 	var apiHandler *api
 	if acct != nil {
-		apiHandler = newAPI(acct, o.Store, o.Policy, o.LegacyToken)
+		mailer := o.Mailer
+		if mailer == nil {
+			mailer = mail.LogSender{}
+		}
+		apiHandler = newAPI(acct, o.Store, o.Policy, o.LegacyToken, mailer, o.Now)
 		// 更长的路径优先匹配，因此 /api/v1/* 不会落到控制台静态资源。
 		root.Handle("/api/v1/", apiHandler.routes())
 	}
 	root.Handle("/", legacyGate(legacy, apiHandler, o))
 	return root
+}
+
+// legacyUserKey 保存旧版 REST 已认证用户，供审计使用。
+type legacyUserKey struct{}
+
+func withLegacyUser(r *http.Request, u store.User) *http.Request {
+	return r.WithContext(context.WithValue(r.Context(), legacyUserKey{}, u))
+}
+
+func legacyUser(r *http.Request) store.User {
+	if u, ok := r.Context().Value(legacyUserKey{}).(store.User); ok {
+		return u
+	}
+	return store.User{}
+}
+
+// auditLegacy 记录旧版 REST 的写操作；acct 为空时跳过（单元测试的假存储）。
+func auditLegacy(r *http.Request, acct store.Accounts, action, target, detail string) {
+	if acct == nil {
+		return
+	}
+	u := legacyUser(r)
+	_ = acct.AppendAudit(r.Context(), store.AuditEntry{
+		At: time.Now().Unix(), UserID: u.ID, Username: u.Username,
+		Action: action, Target: target, Detail: detail, IP: clientIP(r), Result: "ok",
+	})
 }
 
 // legacyGate 保护旧版 REST：
@@ -78,7 +115,7 @@ func legacyGate(next http.Handler, a *api, o AdminOptions) http.Handler {
 		if o.LegacyToken != "" {
 			got := strings.TrimPrefix(r.Header.Get("Authorization"), "Bearer ")
 			if subtle.ConstantTimeCompare([]byte(got), []byte(o.LegacyToken)) == 1 {
-				next.ServeHTTP(w, r)
+				next.ServeHTTP(w, withLegacyUser(r, store.User{Username: "admin-token", Role: store.RoleAdmin, Status: store.StatusActive}))
 				return
 			}
 		}
@@ -87,12 +124,12 @@ func legacyGate(next http.Handler, a *api, o AdminOptions) http.Handler {
 				next.ServeHTTP(w, r)
 				return
 			}
-			http.Error(w, "unauthorized", http.StatusUnauthorized)
+			writeAPIError(w, r, http.StatusUnauthorized, "unauthorized", "未登录或令牌无效")
 			return
 		}
 		// 首次初始化前放行，供控制台完成引导（此时还没有任何账户）。
 		if n, err := a.acct.CountUsers(r.Context()); err == nil && n == 0 {
-			next.ServeHTTP(w, r)
+			next.ServeHTTP(w, withLegacyUser(r, store.User{Username: "bootstrap", Role: store.RoleAdmin, Status: store.StatusActive}))
 			return
 		}
 		info, err := a.authenticate(r)
@@ -105,7 +142,7 @@ func legacyGate(next http.Handler, a *api, o AdminOptions) http.Handler {
 			a.writeError(w, r, http.StatusForbidden, "forbidden", "需要管理员权限")
 			return
 		}
-		next.ServeHTTP(w, r)
+		next.ServeHTTP(w, withLegacyUser(r, info.User))
 	})
 }
 
@@ -123,9 +160,11 @@ func tokenOnly(next http.Handler, token string) http.Handler {
 		if protectedLegacyPath(r.URL.Path) {
 			got := strings.TrimPrefix(r.Header.Get("Authorization"), "Bearer ")
 			if subtle.ConstantTimeCompare([]byte(got), []byte(token)) != 1 {
-				http.Error(w, "unauthorized", http.StatusUnauthorized)
+				writeAPIError(w, r, http.StatusUnauthorized, "unauthorized", "未登录或令牌无效")
 				return
 			}
+			next.ServeHTTP(w, withLegacyUser(r, store.User{Username: "admin-token", Role: store.RoleAdmin, Status: store.StatusActive}))
+			return
 		}
 		next.ServeHTTP(w, r)
 	})
@@ -134,23 +173,24 @@ func tokenOnly(next http.Handler, token string) http.Handler {
 // newLegacyMux 构建旧版 REST 与静态资源。
 func newLegacyMux(o AdminOptions) *http.ServeMux {
 	st, policy := o.Store, o.Policy
+	acct, _ := o.Store.(store.Accounts)
 	mux := http.NewServeMux()
 
 	// 设备列表：控制台设备页使用。
 	mux.HandleFunc("/devices", func(w http.ResponseWriter, r *http.Request) {
 		if r.Method != http.MethodGet {
 			w.Header().Set("Allow", "GET")
-			w.WriteHeader(http.StatusMethodNotAllowed)
+			writeAPIError(w, r, http.StatusMethodNotAllowed, "method_not_allowed", "只支持 GET")
 			return
 		}
 		netID, err := netQuery(r)
 		if err != nil {
-			http.Error(w, err.Error(), http.StatusBadRequest)
+			writeAPIError(w, r, http.StatusBadRequest, "invalid_request", err.Error())
 			return
 		}
 		devices, err := st.Devices(r.Context(), netID)
 		if err != nil {
-			http.Error(w, err.Error(), http.StatusInternalServerError)
+			writeAPIError(w, r, http.StatusInternalServerError, "internal", err.Error())
 			return
 		}
 		type item struct {
@@ -180,7 +220,7 @@ func newLegacyMux(o AdminOptions) *http.ServeMux {
 		case http.MethodGet:
 			list, err := st.RelayRegions(r.Context())
 			if err != nil {
-				http.Error(w, err.Error(), http.StatusInternalServerError)
+				writeAPIError(w, r, http.StatusInternalServerError, "internal", err.Error())
 				return
 			}
 			writeJSON(w, list)
@@ -188,29 +228,31 @@ func newLegacyMux(o AdminOptions) *http.ServeMux {
 		case http.MethodPut, http.MethodPost:
 			var body store.RelayRegion
 			if err := json.NewDecoder(http.MaxBytesReader(w, r.Body, 1<<20)).Decode(&body); err != nil {
-				http.Error(w, err.Error(), http.StatusBadRequest)
+				writeAPIError(w, r, http.StatusBadRequest, "invalid_request", err.Error())
 				return
 			}
 			if body.ID == 0 {
-				http.Error(w, "id required", http.StatusBadRequest)
+				writeAPIError(w, r, http.StatusBadRequest, "invalid_request", "id required")
 				return
 			}
 			if err := st.UpsertRelayRegion(r.Context(), body); err != nil {
-				http.Error(w, err.Error(), http.StatusInternalServerError)
+				writeAPIError(w, r, http.StatusInternalServerError, "internal", err.Error())
 				return
 			}
+			auditLegacy(r, acct, "relay_region_update", fmt.Sprintf("region:%d", body.ID),
+				fmt.Sprintf("hosts=%d", len(body.Hosts)))
 			w.WriteHeader(http.StatusNoContent)
 
 		default:
 			w.Header().Set("Allow", "GET, PUT")
-			w.WriteHeader(http.StatusMethodNotAllowed)
+			writeAPIError(w, r, http.StatusMethodNotAllowed, "method_not_allowed", "只支持 GET/PUT")
 		}
 	})
 
 	mux.HandleFunc("/acl", func(w http.ResponseWriter, r *http.Request) {
 		netID, err := netQuery(r)
 		if err != nil {
-			http.Error(w, err.Error(), http.StatusBadRequest)
+			writeAPIError(w, r, http.StatusBadRequest, "invalid_request", err.Error())
 			return
 		}
 		switch r.Method {
@@ -223,21 +265,23 @@ func newLegacyMux(o AdminOptions) *http.ServeMux {
 				Rules []proto.FilterRule `json:"rules"`
 			}
 			if err := json.NewDecoder(http.MaxBytesReader(w, r.Body, 1<<20)).Decode(&body); err != nil {
-				http.Error(w, err.Error(), http.StatusBadRequest)
+				writeAPIError(w, r, http.StatusBadRequest, "invalid_request", err.Error())
 				return
 			}
 			policy.SetACL(body.NetID, body.Rules)
+			auditLegacy(r, acct, "acl_update", fmt.Sprintf("net:%d", body.NetID),
+				fmt.Sprintf("rules=%d", len(body.Rules)))
 			w.WriteHeader(http.StatusNoContent)
 		default:
 			w.Header().Set("Allow", "GET, PUT")
-			w.WriteHeader(http.StatusMethodNotAllowed)
+			writeAPIError(w, r, http.StatusMethodNotAllowed, "method_not_allowed", "只支持 GET/PUT")
 		}
 	})
 
 	mux.HandleFunc("/dns", func(w http.ResponseWriter, r *http.Request) {
 		netID, err := netQuery(r)
 		if err != nil {
-			http.Error(w, err.Error(), http.StatusBadRequest)
+			writeAPIError(w, r, http.StatusBadRequest, "invalid_request", err.Error())
 			return
 		}
 		switch r.Method {
@@ -249,14 +293,16 @@ func newLegacyMux(o AdminOptions) *http.ServeMux {
 				Records []proto.DNSRecord `json:"records"`
 			}
 			if err := json.NewDecoder(http.MaxBytesReader(w, r.Body, 1<<20)).Decode(&body); err != nil {
-				http.Error(w, err.Error(), http.StatusBadRequest)
+				writeAPIError(w, r, http.StatusBadRequest, "invalid_request", err.Error())
 				return
 			}
 			policy.SetDNS(body.NetID, body.Records)
+			auditLegacy(r, acct, "dns_update", fmt.Sprintf("net:%d", body.NetID),
+				fmt.Sprintf("records=%d", len(body.Records)))
 			w.WriteHeader(http.StatusNoContent)
 		default:
 			w.Header().Set("Allow", "GET, PUT")
-			w.WriteHeader(http.StatusMethodNotAllowed)
+			writeAPIError(w, r, http.StatusMethodNotAllowed, "method_not_allowed", "只支持 GET/PUT")
 		}
 	})
 

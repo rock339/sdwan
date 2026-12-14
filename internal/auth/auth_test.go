@@ -88,3 +88,16 @@ func TestTokensAreUniqueAndHashed(t *testing.T) {
 		t.Fatalf("NewID = %q, %v", id, err)
 	}
 }
+
+func TestEmailValidation(t *testing.T) {
+	for _, email := range []string{"", "admin@example.com", "a.b+c@sub.example.org"} {
+		if err := ValidateEmail(email); err != nil {
+			t.Fatalf("ValidateEmail(%q) = %v", email, err)
+		}
+	}
+	for _, email := range []string{"not-an-email", "a@b", "a b@example.com", "a@example.com "} {
+		if err := ValidateEmail(email); err == nil {
+			t.Fatalf("ValidateEmail(%q) 应失败", email)
+		}
+	}
+}

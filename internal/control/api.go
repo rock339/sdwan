@@ -8,6 +8,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"log/slog"
 	"net"
 	"net/http"
 	"strconv"
@@ -16,6 +17,7 @@ import (
 	"time"
 
 	"sdwan/internal/auth"
+	"sdwan/internal/mail"
 	"sdwan/internal/store"
 )
 
@@ -28,13 +30,26 @@ import (
 //   - 鉴权只认 Bearer：会话令牌或 -admin-token 服务令牌。
 
 const (
-	settingSiteName          = "site_name"
-	settingAllowRegistration = "allow_registration"
-	settingSessionTTLHours   = "session_ttl_hours"
+	settingSiteName                = "site_name"
+	settingAllowRegistration       = "allow_registration"
+	settingSessionTTLHours         = "session_ttl_hours"
+	settingLoginMaxFailures        = "login_max_failures"
+	settingLoginIPMaxFailures      = "login_ip_max_failures"
+	settingLoginWindowMinutes      = "login_window_minutes"
+	settingLoginLockMinutes        = "login_lock_minutes"
+	settingPasswordResetTTLMinutes = "password_reset_ttl_minutes"
 
-	defaultSiteName          = "SD-WAN 控制台"
-	defaultSessionTTLHours   = 24
-	maxSessionTTLHours       = 720
+	defaultSiteName                = "SD-WAN 控制台"
+	defaultSessionTTLHours         = 24
+	maxSessionTTLHours             = 720
+	defaultLoginMaxFailures        = 5
+	defaultLoginIPMaxFailures      = 20
+	defaultLoginWindowMinutes      = 15
+	defaultLoginLockMinutes        = 15
+	defaultPasswordResetTTLMinutes = 30
+	maxPasswordResetTTLMinutes     = 1440
+	// resetRequestIPLimit 是同一 IP 申请重置的次数上限（窗口内），防止邮件轰炸。
+	resetRequestIPLimit      = 10
 	defaultPageSize          = 20
 	maxPageSize              = 100
 	idempotencyTTL           = 24 * time.Hour
@@ -54,17 +69,25 @@ type errorEnvelope struct {
 
 // api 持有 API v1 的依赖。
 type api struct {
-	acct   store.Accounts
-	base   store.Store
-	policy *PolicyStore
-	token  string // 兼容 -admin-token 服务令牌
+	acct    store.Accounts
+	base    store.Store
+	policy  *PolicyStore
+	token   string // 兼容 -admin-token 服务令牌
+	mailer  mail.Sender
+	limiter *auth.Limiter
 
 	now func() time.Time
 	mu  sync.Mutex // 串行化首次初始化，避免并发创建两个管理员
 }
 
-func newAPI(acct store.Accounts, base store.Store, policy *PolicyStore, token string) *api {
-	return &api{acct: acct, base: base, policy: policy, token: token, now: time.Now}
+func newAPI(acct store.Accounts, base store.Store, policy *PolicyStore, token string, mailer mail.Sender, now func() time.Time) *api {
+	if now == nil {
+		now = time.Now
+	}
+	return &api{
+		acct: acct, base: base, policy: policy, token: token, mailer: mailer,
+		limiter: auth.NewLimiter(now), now: now,
+	}
 }
 
 // routes 注册 /api/v1 下的全部端点（Go 1.22 方法路由）。
@@ -76,6 +99,8 @@ func (a *api) routes() *http.ServeMux {
 
 	mux.HandleFunc("POST /api/v1/auth/login", a.handleLogin)
 	mux.HandleFunc("POST /api/v1/auth/register", a.handleRegister)
+	mux.HandleFunc("POST /api/v1/auth/password/forgot", a.handleForgotPassword)
+	mux.HandleFunc("POST /api/v1/auth/password/reset", a.handleResetPassword)
 	mux.HandleFunc("POST /api/v1/auth/logout", a.require(false, a.handleLogout))
 	mux.HandleFunc("GET /api/v1/auth/me", a.require(false, a.handleMe))
 	mux.HandleFunc("POST /api/v1/auth/password", a.require(false, a.handleChangePassword))
@@ -169,6 +194,11 @@ func bearerToken(r *http.Request) string {
 }
 
 func (a *api) writeError(w http.ResponseWriter, r *http.Request, status int, code, message string) {
+	writeAPIError(w, r, status, code, message)
+}
+
+// writeAPIError 是包级统一错误输出，旧版 REST 也复用它。
+func writeAPIError(w http.ResponseWriter, r *http.Request, status int, code, message string) {
 	id := requestID(w, r)
 	w.Header().Set("Content-Type", "application/json; charset=utf-8")
 	w.WriteHeader(status)
@@ -239,6 +269,7 @@ type pageBody struct {
 type userDTO struct {
 	ID          uint64 `json:"id"`
 	Username    string `json:"username"`
+	Email       string `json:"email"`
 	Role        string `json:"role"`
 	Status      string `json:"status"`
 	CreatedAt   int64  `json:"createdAt"`
@@ -248,7 +279,7 @@ type userDTO struct {
 
 func toUserDTO(u store.User) userDTO {
 	return userDTO{
-		ID: u.ID, Username: u.Username, Role: u.Role, Status: u.Status,
+		ID: u.ID, Username: u.Username, Email: u.Email, Role: u.Role, Status: u.Status,
 		CreatedAt: u.CreatedAt, UpdatedAt: u.UpdatedAt, LastLoginAt: u.LastLoginAt,
 	}
 }
@@ -277,6 +308,29 @@ func (a *api) sessionTTL(ctx context.Context) time.Duration {
 
 func (a *api) registrationOpen(ctx context.Context) bool {
 	return a.setting(ctx, settingAllowRegistration, "false") == "true"
+}
+
+// intSetting 读取整数设置并做范围收敛，非法值回退默认值。
+func (a *api) intSetting(ctx context.Context, key string, def, min, max int) int {
+	raw := a.setting(ctx, key, strconv.Itoa(def))
+	n, err := strconv.Atoi(raw)
+	if err != nil || n < min || n > max {
+		return def
+	}
+	return n
+}
+
+func (a *api) loginLimitConfig(ctx context.Context) auth.LimitConfig {
+	return auth.LimitConfig{
+		AccountMax: a.intSetting(ctx, settingLoginMaxFailures, defaultLoginMaxFailures, 1, 100),
+		IPMax:      a.intSetting(ctx, settingLoginIPMaxFailures, defaultLoginIPMaxFailures, 1, 1000),
+		Window:     time.Duration(a.intSetting(ctx, settingLoginWindowMinutes, defaultLoginWindowMinutes, 1, 1440)) * time.Minute,
+		Lock:       time.Duration(a.intSetting(ctx, settingLoginLockMinutes, defaultLoginLockMinutes, 1, 1440)) * time.Minute,
+	}
+}
+
+func (a *api) passwordResetTTL(ctx context.Context) time.Duration {
+	return time.Duration(a.intSetting(ctx, settingPasswordResetTTLMinutes, defaultPasswordResetTTLMinutes, 5, maxPasswordResetTTLMinutes)) * time.Minute
 }
 
 // newSession 创建会话并返回明文令牌（只在这里出现一次）。
@@ -406,6 +460,7 @@ func (a *api) handleSetupStatus(w http.ResponseWriter, r *http.Request) {
 func (a *api) handleSetup(w http.ResponseWriter, r *http.Request) {
 	var body struct {
 		Username string `json:"username"`
+		Email    string `json:"email"`
 		Password string `json:"password"`
 		SiteName string `json:"siteName"`
 	}
@@ -434,6 +489,10 @@ func (a *api) handleSetup(w http.ResponseWriter, r *http.Request) {
 		a.writeError(w, r, http.StatusBadRequest, "weak_password", err.Error())
 		return
 	}
+	if err := auth.ValidateEmail(body.Email); err != nil {
+		a.writeError(w, r, http.StatusBadRequest, "invalid_email", err.Error())
+		return
+	}
 	hash, err := auth.HashPassword(body.Password)
 	if err != nil {
 		a.writeError(w, r, http.StatusInternalServerError, "internal", "生成密码哈希失败")
@@ -441,7 +500,7 @@ func (a *api) handleSetup(w http.ResponseWriter, r *http.Request) {
 	}
 	now := a.now().Unix()
 	u, err := a.acct.CreateUser(r.Context(), store.User{
-		Username: body.Username, PasswordHash: hash,
+		Username: body.Username, Email: strings.TrimSpace(body.Email), PasswordHash: hash,
 		Role: store.RoleAdmin, Status: store.StatusActive,
 		CreatedAt: now, UpdatedAt: now,
 	})
@@ -472,17 +531,48 @@ func (a *api) handleLogin(w http.ResponseWriter, r *http.Request) {
 		a.writeError(w, r, http.StatusBadRequest, "invalid_request", err.Error())
 		return
 	}
-	u, err := a.acct.UserByUsername(r.Context(), strings.TrimSpace(body.Username))
+	username := strings.TrimSpace(body.Username)
+	cfg := a.loginLimitConfig(r.Context())
+	keys := []auth.KeyLimit{
+		{Key: "acct:" + strings.ToLower(username), Max: cfg.AccountMax},
+		{Key: "ip:" + clientIP(r), Max: cfg.IPMax},
+	}
+	if retry, blocked := a.limiter.Blocked(cfg, keys); blocked {
+		a.auditUsername(r, username, "login_blocked", "auth", "冷却中", "denied")
+		writeRetryAfter(w, retry)
+		a.writeError(w, r, http.StatusTooManyRequests, "too_many_attempts",
+			fmt.Sprintf("尝试次数过多，请 %s 后再试", humanDuration(retry)))
+		return
+	}
+
+	u, err := a.acct.UserByUsername(r.Context(), username)
 	if err != nil || !auth.VerifyPassword(u.PasswordHash, body.Password) {
-		a.auditUsername(r, body.Username, "login_failed", "auth", "", "denied")
+		locked, hit := a.limiter.Failure(cfg, keys)
+		a.auditUsername(r, username, "login_failed", "auth", "", "denied")
+		if hit {
+			writeRetryAfter(w, locked)
+			a.auditUsername(r, username, "login_blocked", "auth", "达到失败阈值", "denied")
+			a.writeError(w, r, http.StatusTooManyRequests, "too_many_attempts",
+				fmt.Sprintf("尝试次数过多，请 %s 后再试", humanDuration(locked)))
+			return
+		}
 		a.writeError(w, r, http.StatusUnauthorized, "invalid_credentials", "用户名或密码错误")
 		return
 	}
 	if u.Status != store.StatusActive {
+		locked, hit := a.limiter.Failure(cfg, keys)
 		a.audit(r, u, "login_failed", "auth", "账户已停用", "denied")
+		if hit {
+			writeRetryAfter(w, locked)
+			a.writeError(w, r, http.StatusTooManyRequests, "too_many_attempts",
+				fmt.Sprintf("尝试次数过多，请 %s 后再试", humanDuration(locked)))
+			return
+		}
 		a.writeError(w, r, http.StatusForbidden, "account_disabled", "账户已停用")
 		return
 	}
+	a.limiter.Success([]string{"acct:" + strings.ToLower(username), "ip:" + clientIP(r)})
+
 	token, sess, err := a.newSession(r.Context(), u, r)
 	if err != nil {
 		a.writeError(w, r, http.StatusInternalServerError, "internal", "创建会话失败")
@@ -497,6 +587,22 @@ func (a *api) handleLogin(w http.ResponseWriter, r *http.Request) {
 	})
 }
 
+// writeRetryAfter 把剩余冷却时间写入 Retry-After（向上取整秒）。
+func writeRetryAfter(w http.ResponseWriter, d time.Duration) {
+	secs := int64((d + time.Second - 1) / time.Second)
+	if secs < 1 {
+		secs = 1
+	}
+	w.Header().Set("Retry-After", strconv.FormatInt(secs, 10))
+}
+
+func humanDuration(d time.Duration) string {
+	if d < time.Minute {
+		return fmt.Sprintf("%d 秒", int(d.Seconds()+0.5))
+	}
+	return fmt.Sprintf("%d 分钟", int((d+time.Minute-1)/time.Minute))
+}
+
 func (a *api) handleRegister(w http.ResponseWriter, r *http.Request) {
 	if !a.registrationOpen(r.Context()) {
 		a.writeError(w, r, http.StatusForbidden, "registration_closed", "未开放注册，请联系管理员创建账户")
@@ -504,10 +610,15 @@ func (a *api) handleRegister(w http.ResponseWriter, r *http.Request) {
 	}
 	var body struct {
 		Username string `json:"username"`
+		Email    string `json:"email"`
 		Password string `json:"password"`
 	}
 	if err := decodeJSON(w, r, &body); err != nil {
 		a.writeError(w, r, http.StatusBadRequest, "invalid_request", err.Error())
+		return
+	}
+	if err := auth.ValidateEmail(body.Email); err != nil {
+		a.writeError(w, r, http.StatusBadRequest, "invalid_email", err.Error())
 		return
 	}
 	if err := auth.ValidateUsername(body.Username); err != nil {
@@ -525,7 +636,7 @@ func (a *api) handleRegister(w http.ResponseWriter, r *http.Request) {
 	}
 	now := a.now().Unix()
 	u, err := a.acct.CreateUser(r.Context(), store.User{
-		Username: body.Username, PasswordHash: hash,
+		Username: body.Username, Email: strings.TrimSpace(body.Email), PasswordHash: hash,
 		Role: store.RoleUser, Status: store.StatusActive,
 		CreatedAt: now, UpdatedAt: now,
 	})
@@ -593,6 +704,125 @@ func (a *api) handleChangePassword(w http.ResponseWriter, r *http.Request, info 
 		_ = a.acct.DeleteOtherSessions(r.Context(), u.ID, info.SessionID)
 	}
 	a.audit(r, u, "password_change", "self", "", "ok")
+	w.WriteHeader(http.StatusNoContent)
+}
+
+// ---- 密码找回 ----
+
+// handleForgotPassword 申请重置令牌。
+// 无论账号是否存在都返回 204，避免用户名/邮箱枚举；邮件内容只发给账户绑定的邮箱。
+func (a *api) handleForgotPassword(w http.ResponseWriter, r *http.Request) {
+	var body struct {
+		Identifier string `json:"identifier"`
+	}
+	if err := decodeJSON(w, r, &body); err != nil {
+		a.writeError(w, r, http.StatusBadRequest, "invalid_request", err.Error())
+		return
+	}
+	ident := strings.TrimSpace(body.Identifier)
+
+	cfg := a.loginLimitConfig(r.Context())
+	ipKey := auth.KeyLimit{Key: "reset:" + clientIP(r), Max: resetRequestIPLimit}
+	if retry, blocked := a.limiter.Blocked(cfg, []auth.KeyLimit{ipKey}); blocked {
+		writeRetryAfter(w, retry)
+		a.writeError(w, r, http.StatusTooManyRequests, "too_many_attempts",
+			fmt.Sprintf("申请过于频繁，请 %s 后再试", humanDuration(retry)))
+		return
+	}
+	_, _ = a.limiter.Failure(cfg, []auth.KeyLimit{ipKey})
+
+	u, err := a.acct.UserByUsername(r.Context(), ident)
+	if err != nil {
+		u, err = a.acct.UserByEmail(r.Context(), ident)
+	}
+	if err != nil || u.Status != store.StatusActive || u.Email == "" {
+		w.WriteHeader(http.StatusNoContent)
+		return
+	}
+
+	plain, hash, err := auth.NewToken()
+	if err != nil {
+		a.writeError(w, r, http.StatusInternalServerError, "internal", "生成重置令牌失败")
+		return
+	}
+	id, err := auth.NewID()
+	if err != nil {
+		a.writeError(w, r, http.StatusInternalServerError, "internal", "生成重置令牌失败")
+		return
+	}
+	now := a.now()
+	ttl := a.passwordResetTTL(r.Context())
+	_ = a.acct.PurgePasswordResets(r.Context(), now.Add(-time.Duration(maxPasswordResetTTLMinutes)*time.Minute).Unix())
+	_ = a.acct.DeleteUserPasswordResets(r.Context(), u.ID) // 同一账户只保留一个有效令牌
+	if err := a.acct.CreatePasswordReset(r.Context(), store.PasswordReset{
+		ID: id, UserID: u.ID, TokenHash: hash,
+		CreatedAt: now.Unix(), ExpiresAt: now.Add(ttl).Unix(), RequestedIP: clientIP(r),
+	}); err != nil {
+		a.writeError(w, r, http.StatusInternalServerError, "internal", "保存重置令牌失败")
+		return
+	}
+
+	result := "ok"
+	if a.mailer != nil {
+		text := fmt.Sprintf("账户 %s 的密码重置令牌：%s\n有效期 %d 分钟，仅可使用一次。\n若非本人操作请忽略本邮件。",
+			u.Username, plain, int(ttl.Minutes()))
+		if err := a.mailer.Send(r.Context(), mail.Message{
+			To: u.Email, Subject: "SD-WAN 密码重置", Text: text,
+		}); err != nil {
+			result = "mail_failed"
+			slog.Warn("password reset mail failed", "user", u.Username, "err", err)
+		}
+	}
+	a.audit(r, u, "password_reset_request", "self", "ttl="+strconv.Itoa(int(ttl.Minutes()))+"m", result)
+	w.WriteHeader(http.StatusNoContent)
+}
+
+// handleResetPassword 消费一次性令牌并重置密码；令牌过期、已用或不存在统一返回 invalid_token。
+func (a *api) handleResetPassword(w http.ResponseWriter, r *http.Request) {
+	var body struct {
+		Token       string `json:"token"`
+		NewPassword string `json:"newPassword"`
+	}
+	if err := decodeJSON(w, r, &body); err != nil {
+		a.writeError(w, r, http.StatusBadRequest, "invalid_request", err.Error())
+		return
+	}
+	if strings.TrimSpace(body.Token) == "" {
+		a.writeError(w, r, http.StatusBadRequest, "invalid_token", "重置令牌无效或已过期")
+		return
+	}
+	if err := auth.ValidatePassword(body.NewPassword); err != nil {
+		a.writeError(w, r, http.StatusBadRequest, "weak_password", err.Error())
+		return
+	}
+	rec, ok, err := a.acct.ConsumePasswordReset(r.Context(), auth.HashToken(body.Token), a.now().Unix())
+	if err != nil {
+		a.writeError(w, r, http.StatusInternalServerError, "internal", "校验重置令牌失败")
+		return
+	}
+	if !ok {
+		a.writeError(w, r, http.StatusBadRequest, "invalid_token", "重置令牌无效或已过期")
+		return
+	}
+	u, err := a.acct.UserByID(r.Context(), rec.UserID)
+	if err != nil || u.Status != store.StatusActive {
+		a.writeError(w, r, http.StatusForbidden, "account_disabled", "账户不存在或已停用")
+		return
+	}
+	hash, err := auth.HashPassword(body.NewPassword)
+	if err != nil {
+		a.writeError(w, r, http.StatusInternalServerError, "internal", "生成密码哈希失败")
+		return
+	}
+	u.PasswordHash = hash
+	u.UpdatedAt = a.now().Unix()
+	if err := a.acct.UpdateUser(r.Context(), u); err != nil {
+		a.writeError(w, r, http.StatusInternalServerError, "internal", "更新密码失败")
+		return
+	}
+	_ = a.acct.DeleteUserSessions(r.Context(), u.ID)
+	_ = a.acct.DeleteUserPasswordResets(r.Context(), u.ID)
+	a.audit(r, u, "password_reset", "self", "", "ok")
 	w.WriteHeader(http.StatusNoContent)
 }
 
@@ -683,6 +913,7 @@ func (a *api) handleCreateUser(w http.ResponseWriter, r *http.Request, info auth
 	a.idempotent(w, r, info, func() (int, any) {
 		var body struct {
 			Username string `json:"username"`
+			Email    string `json:"email"`
 			Password string `json:"password"`
 			Role     string `json:"role"`
 		}
@@ -698,6 +929,9 @@ func (a *api) handleCreateUser(w http.ResponseWriter, r *http.Request, info auth
 		if !validRole(body.Role) {
 			return http.StatusBadRequest, errorEnvelope{Error: apiError{"invalid_request", "role 需为 admin 或 user"}}
 		}
+		if err := auth.ValidateEmail(body.Email); err != nil {
+			return http.StatusBadRequest, errorEnvelope{Error: apiError{"invalid_email", err.Error()}}
+		}
 		if err := auth.ValidatePassword(body.Password); err != nil {
 			return http.StatusBadRequest, errorEnvelope{Error: apiError{"weak_password", err.Error()}}
 		}
@@ -707,7 +941,7 @@ func (a *api) handleCreateUser(w http.ResponseWriter, r *http.Request, info auth
 		}
 		now := a.now().Unix()
 		u, err := a.acct.CreateUser(r.Context(), store.User{
-			Username: body.Username, PasswordHash: hash,
+			Username: body.Username, Email: strings.TrimSpace(body.Email), PasswordHash: hash,
 			Role: body.Role, Status: store.StatusActive, CreatedAt: now, UpdatedAt: now,
 		})
 		if err != nil {
@@ -742,6 +976,7 @@ func (a *api) handlePatchUser(w http.ResponseWriter, r *http.Request, info authI
 			return http.StatusNotFound, errorEnvelope{Error: apiError{"not_found", "用户不存在"}}
 		}
 		var body struct {
+			Email    *string `json:"email"`
 			Role     *string `json:"role"`
 			Status   *string `json:"status"`
 			Password *string `json:"password"`
@@ -751,6 +986,12 @@ func (a *api) handlePatchUser(w http.ResponseWriter, r *http.Request, info authI
 		}
 
 		next := u
+		if body.Email != nil {
+			if err := auth.ValidateEmail(*body.Email); err != nil {
+				return http.StatusBadRequest, errorEnvelope{Error: apiError{"invalid_email", err.Error()}}
+			}
+			next.Email = strings.TrimSpace(*body.Email)
+		}
 		if body.Role != nil {
 			if !validRole(*body.Role) {
 				return http.StatusBadRequest, errorEnvelope{Error: apiError{"invalid_request", "role 非法"}}
@@ -852,9 +1093,14 @@ func (a *api) handleRevokeUserSessions(w http.ResponseWriter, r *http.Request, i
 // ---- 设置 ----
 
 type settingsDTO struct {
-	SiteName          string `json:"siteName"`
-	AllowRegistration bool   `json:"allowRegistration"`
-	SessionTTLHours   int    `json:"sessionTTLHours"`
+	SiteName                string `json:"siteName"`
+	AllowRegistration       bool   `json:"allowRegistration"`
+	SessionTTLHours         int    `json:"sessionTTLHours"`
+	LoginMaxFailures        int    `json:"loginMaxFailures"`
+	LoginIPMaxFailures      int    `json:"loginIPMaxFailures"`
+	LoginWindowMinutes      int    `json:"loginWindowMinutes"`
+	LoginLockMinutes        int    `json:"loginLockMinutes"`
+	PasswordResetTTLMinutes int    `json:"passwordResetTTLMinutes"`
 }
 
 func (a *api) currentSettings(ctx context.Context) settingsDTO {
@@ -863,9 +1109,14 @@ func (a *api) currentSettings(ctx context.Context) settingsDTO {
 		ttl = defaultSessionTTLHours
 	}
 	return settingsDTO{
-		SiteName:          a.setting(ctx, settingSiteName, defaultSiteName),
-		AllowRegistration: a.setting(ctx, settingAllowRegistration, "false") == "true",
-		SessionTTLHours:   ttl,
+		SiteName:                a.setting(ctx, settingSiteName, defaultSiteName),
+		AllowRegistration:       a.setting(ctx, settingAllowRegistration, "false") == "true",
+		SessionTTLHours:         ttl,
+		LoginMaxFailures:        a.intSetting(ctx, settingLoginMaxFailures, defaultLoginMaxFailures, 1, 100),
+		LoginIPMaxFailures:      a.intSetting(ctx, settingLoginIPMaxFailures, defaultLoginIPMaxFailures, 1, 1000),
+		LoginWindowMinutes:      a.intSetting(ctx, settingLoginWindowMinutes, defaultLoginWindowMinutes, 1, 1440),
+		LoginLockMinutes:        a.intSetting(ctx, settingLoginLockMinutes, defaultLoginLockMinutes, 1, 1440),
+		PasswordResetTTLMinutes: a.intSetting(ctx, settingPasswordResetTTLMinutes, defaultPasswordResetTTLMinutes, 5, maxPasswordResetTTLMinutes),
 	}
 }
 
@@ -876,9 +1127,14 @@ func (a *api) handleGetSettings(w http.ResponseWriter, r *http.Request, _ authIn
 func (a *api) handlePutSettings(w http.ResponseWriter, r *http.Request, info authInfo) {
 	a.idempotent(w, r, info, func() (int, any) {
 		var body struct {
-			SiteName          *string `json:"siteName"`
-			AllowRegistration *bool   `json:"allowRegistration"`
-			SessionTTLHours   *int    `json:"sessionTTLHours"`
+			SiteName                *string `json:"siteName"`
+			AllowRegistration       *bool   `json:"allowRegistration"`
+			SessionTTLHours         *int    `json:"sessionTTLHours"`
+			LoginMaxFailures        *int    `json:"loginMaxFailures"`
+			LoginIPMaxFailures      *int    `json:"loginIPMaxFailures"`
+			LoginWindowMinutes      *int    `json:"loginWindowMinutes"`
+			LoginLockMinutes        *int    `json:"loginLockMinutes"`
+			PasswordResetTTLMinutes *int    `json:"passwordResetTTLMinutes"`
 		}
 		if err := decodeJSON(w, r, &body); err != nil {
 			return http.StatusBadRequest, errorEnvelope{Error: apiError{"invalid_request", err.Error()}}
@@ -909,8 +1165,36 @@ func (a *api) handlePutSettings(w http.ResponseWriter, r *http.Request, info aut
 				return http.StatusInternalServerError, errorEnvelope{Error: apiError{"internal", "保存设置失败"}}
 			}
 		}
+		type intSetting struct {
+			key   string
+			value *int
+			min   int
+			max   int
+			label string
+		}
+		for _, item := range []intSetting{
+			{settingLoginMaxFailures, body.LoginMaxFailures, 1, 100, "登录失败阈值"},
+			{settingLoginIPMaxFailures, body.LoginIPMaxFailures, 1, 1000, "IP 失败阈值"},
+			{settingLoginWindowMinutes, body.LoginWindowMinutes, 1, 1440, "失败统计窗口"},
+			{settingLoginLockMinutes, body.LoginLockMinutes, 1, 1440, "锁定时长"},
+			{settingPasswordResetTTLMinutes, body.PasswordResetTTLMinutes, 5, maxPasswordResetTTLMinutes, "重置令牌有效期"},
+		} {
+			if item.value == nil {
+				continue
+			}
+			if *item.value < item.min || *item.value > item.max {
+				return http.StatusBadRequest, errorEnvelope{Error: apiError{"invalid_request",
+					fmt.Sprintf("%s 需在 %d-%d 之间", item.label, item.min, item.max)}}
+			}
+			if err := a.acct.SetSetting(r.Context(), item.key, strconv.Itoa(*item.value)); err != nil {
+				return http.StatusInternalServerError, errorEnvelope{Error: apiError{"internal", "保存设置失败"}}
+			}
+		}
 		next := a.currentSettings(r.Context())
-		a.audit(r, info.User, "settings_update", "system", fmt.Sprintf("registration=%v ttl=%d", next.AllowRegistration, next.SessionTTLHours), "ok")
+		a.audit(r, info.User, "settings_update", "system",
+			fmt.Sprintf("registration=%v ttl=%d loginMax=%d ipMax=%d lock=%dm",
+				next.AllowRegistration, next.SessionTTLHours, next.LoginMaxFailures,
+				next.LoginIPMaxFailures, next.LoginLockMinutes), "ok")
 		return http.StatusOK, next
 	})
 }
