@@ -2,6 +2,7 @@ package control
 
 import (
 	"context"
+	"encoding/json"
 	"net/netip"
 	"time"
 
@@ -210,3 +211,49 @@ type networkError struct{ err error }
 
 func (e *networkError) Error() string { return ErrUnknownNetwork.Error() + ": " + e.err.Error() }
 func (e *networkError) Unwrap() error { return ErrUnknownNetwork }
+
+// tokenRotation 周期性重签并推送中继令牌（半衰期节奏），实现令牌轮换。
+func (s *server) tokenRotation(ctx context.Context) {
+	if s.deps.Signer == nil {
+		return
+	}
+	ticker := time.NewTicker(relayTokenTTL / 2)
+	defer ticker.Stop()
+
+	for {
+		select {
+		case <-ctx.Done():
+			return
+		case <-ticker.C:
+			s.pushRelayTokens(ctx)
+		}
+	}
+}
+
+func (s *server) pushRelayTokens(ctx context.Context) {
+	s.mu.Lock()
+	var conns []*peerConn
+	for _, ns := range s.nets {
+		for _, m := range ns.members {
+			for pc := range m.conns {
+				conns = append(conns, pc)
+			}
+		}
+	}
+	s.mu.Unlock()
+
+	exp := time.Now().Add(relayTokenTTL)
+	for _, pc := range conns {
+		tok, err := s.deps.Signer.Sign(pc.key, pc.netID, exp)
+		if err != nil {
+			continue
+		}
+		body, err := json.Marshal(relayTokenBody{Token: tok, Expires: exp.Unix()})
+		if err != nil {
+			continue
+		}
+		go func(pc *peerConn, body []byte) {
+			_ = pc.send(context.Background(), Frame{Type: FrameRelayToken, Payload: body})
+		}(pc, body)
+	}
+}

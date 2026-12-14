@@ -2,6 +2,7 @@ package agent
 
 import (
 	"context"
+	"net/netip"
 
 	"sdwan/internal/path"
 	"sdwan/internal/platform"
@@ -9,30 +10,7 @@ import (
 	"sdwan/internal/tunnel"
 )
 
-// peerInfo 把单 peer 配置转成 netmap 视图，供选路层维护候选。
-func (a *agentImpl) peerInfo() proto.Peer {
-	family := proto.FamilyV4
-	if a.cfg.Peer.Addr.Addr().Is6() {
-		family = proto.FamilyV6
-	}
-	region := uint32(0)
-	if a.cfg.Relay != nil {
-		region = a.cfg.Relay.Region
-	}
-	return proto.Peer{
-		Key:         proto.NodeKey(a.cfg.Peer.Key),
-		RelayRegion: region,
-		Endpoints: []proto.Endpoint{{
-			Family: family,
-			Addr:   a.cfg.Peer.Addr.Addr(),
-			Port:   a.cfg.Peer.Addr.Port(),
-			Kind:   proto.EndpointHost,
-		}},
-		Online: true,
-	}
-}
-
-// tunLoop 把 TUN 读到的内层包加密后发往对端。
+// tunLoop 把 TUN 读到的内层包按目的虚拟 IP 找到对端，加密后发出。
 // 握手未完成时 Ensure 会阻塞（上限 10s），期间该包被丢弃。
 func (a *agentImpl) tunLoop(ctx context.Context) error {
 	tun := a.tunDevice()
@@ -50,22 +28,60 @@ func (a *agentImpl) tunLoop(ctx context.Context) error {
 			continue
 		}
 
-		sess, err := a.tunnel.Ensure(ctx, a.cfg.Peer.Key)
+		peer, ok := a.routePacket(buf[:n])
+		if !ok {
+			continue
+		}
+
+		sess, err := a.tnl.Ensure(ctx, peer)
 		if err != nil {
 			continue
 		}
-		wire, err := sess.Seal(a.cfg.Peer.Key, buf[:n])
+		wire, err := sess.Seal(peer, buf[:n])
 		if err != nil {
 			continue
 		}
-		if err := a.switchTransport().Send(ctx, a.cfg.Peer.Key, wire); err != nil {
+		if err := a.sendFrame(ctx, peer, wire); err != nil {
 			continue
 		}
 	}
 }
 
-// udpLoop 处理入站数据：先交给探测器（PROBE/PROBE_REPLY），再交给会话层。
-// 回包直接写回来源地址；frame 不保留过调用边界，处理是同步的。
+// routePacket 按内层目的地址查 netmap；查不到时退回静态单 peer。
+func (a *agentImpl) routePacket(pkt []byte) (proto.NodeKey, bool) {
+	if dst, ok := packetDst(pkt); ok {
+		if peer, found := a.peerByIP(dst); found {
+			return peer, true
+		}
+	}
+	if a.cfg.Peer != nil {
+		return a.cfg.Peer.Key, true
+	}
+	return proto.NodeKey{}, false
+}
+
+// packetDst 解析 IPv4/IPv6 目的地址；非单播或过短的包返回 false。
+func packetDst(pkt []byte) (netip.Addr, bool) {
+	if len(pkt) < 20 {
+		return netip.Addr{}, false
+	}
+	switch pkt[0] >> 4 {
+	case 4:
+		var raw [4]byte
+		copy(raw[:], pkt[16:20])
+		return netip.AddrFrom4(raw), true
+	case 6:
+		if len(pkt) < 40 {
+			return netip.Addr{}, false
+		}
+		var raw [16]byte
+		copy(raw[:], pkt[24:40])
+		return netip.AddrFrom16(raw), true
+	}
+	return netip.Addr{}, false
+}
+
+// udpLoop 处理入站数据：探测帧交探测器，其余交会话层，回包写回来源地址。
 func (a *agentImpl) udpLoop(ctx context.Context) error {
 	buf := make([]byte, path.MaxDatagram)
 
@@ -79,20 +95,27 @@ func (a *agentImpl) udpLoop(ctx context.Context) error {
 		}
 		frame := buf[:n]
 
-		// 先按类型分派：探测帧不进会话层，避免每包多一次完整解析。
+		peer, known := a.peerByEndpoint(addr)
+		if !known {
+			if a.cfg.Peer == nil {
+				continue // netmap 模式下无法归属来源，直接丢弃
+			}
+			peer = a.cfg.Peer.Key
+		}
+
 		ftype, err := tunnel.PeekType(frame)
 		if err != nil {
 			continue
 		}
 		if ftype == tunnel.FrameProbe || ftype == tunnel.FrameProbeReply {
-			reply, err := a.probe.Handle(ctx, a.cfg.Peer.Key, frame, addr)
+			reply, err := a.probe.Handle(ctx, peer, frame, addr)
 			if err == nil && reply != nil {
 				_, _ = a.conn.WriteToUDPAddrPort(reply, addr)
 			}
 			continue
 		}
 
-		reply, err := a.tunnel.Handle(ctx, a.cfg.Peer.Key, frame)
+		reply, err := a.tnl.Handle(ctx, peer, frame)
 		if err != nil {
 			continue
 		}

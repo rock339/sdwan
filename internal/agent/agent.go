@@ -9,7 +9,6 @@ import (
 	"net"
 	"net/netip"
 	"sync"
-	"sync/atomic"
 
 	"sdwan/internal/acl"
 	"sdwan/internal/control"
@@ -25,12 +24,12 @@ import (
 var (
 	ErrInvalidConfig = errors.New("agent: invalid config")
 	ErrMissingTun    = errors.New("agent: tun provider required")
-	ErrNoPeer        = errors.New("agent: single peer direct mode requires a peer")
+	ErrNoPeer        = errors.New("agent: 需要静态 peer 或 control 客户端")
 	ErrNotReady      = errors.New("agent: tun device not open")
 )
 
 // Config 是 agent 运行时配置。
-// Listen/NodeKey/Peer/Addrs 为最小可运行直连链路所必需（新增字段，兼容原有用法）。
+// Peer 为静态单 peer 模式；Deps.Control 非空时改用 netmap 下发的对端。
 type Config struct {
 	Name string
 	MTU  int
@@ -41,10 +40,16 @@ type Config struct {
 	NodeKey proto.NodeKey
 	// Addrs 是 TUN 接口地址。
 	Addrs []netip.Prefix
-	// Peer 是单 peer 直连目标。
+	// Peer 是静态单 peer 直连目标（可空）。
 	Peer *PeerConfig
-	// Relay 是可选区域中继；配置后参与选路并作为直连失败时的兜底通道。
+	// Relay 是区域中继接入参数（Addr 为空时由 netmap Regions 解析）。
 	Relay *RelayConfig
+}
+
+// PeerConfig 描述单 peer 直连的对端。
+type PeerConfig struct {
+	Key  proto.NodeKey
+	Addr netip.AddrPort
 }
 
 // RelayConfig 是区域中继接入参数。
@@ -52,12 +57,6 @@ type RelayConfig struct {
 	Addr   string
 	Token  []byte
 	Region uint32
-}
-
-// PeerConfig 描述单 peer 直连的对端。
-type PeerConfig struct {
-	Key  proto.NodeKey
-	Addr netip.AddrPort
 }
 
 // Deps 是全接口依赖，便于单测替换与 OpenWrt 裁剪。
@@ -88,22 +87,34 @@ type Agent interface {
 	Close() error
 }
 
+// peerRoute 是一个对端的路由信息（虚拟 IP → 端点）。
+type peerRoute struct {
+	peer      proto.Peer
+	endpoints []netip.AddrPort
+}
+
 type agentImpl struct {
 	cfg  Config
 	deps Deps
 	mtu  int
 
-	conn    *net.UDPConn
-	tr      *path.UDPTransport
-	probe   *Prober
-	tunnel  tunnel.Manager
-	paths   path.Manager
-	relay   relay.Client
-	relayHR relay.HomeReporter
-	relayUp atomic.Bool
+	conn  *net.UDPConn
+	tr    *path.UDPTransport
+	probe *Prober
+	tnl   tunnel.Manager
+	paths path.Manager
 
-	mu     sync.RWMutex
-	tun    platform.TunDevice
+	ctl      control.Client
+	tokenSrc control.TokenSource
+
+	mu    sync.RWMutex
+	tun   platform.TunDevice
+	peers map[proto.NodeKey]*peerRoute
+	byIP  map[netip.Addr]proto.NodeKey
+	links map[relayKey]*relayLink
+	// version 记录最近一次 netmap 版本，供 Status 使用。
+	version uint64
+
 	closed bool
 	once   sync.Once
 }
@@ -117,11 +128,16 @@ func New(cfg Config, deps Deps) (Agent, error) {
 	if cfg.NodeKey == (proto.NodeKey{}) {
 		return nil, fmt.Errorf("%w: 节点私钥为空", ErrInvalidConfig)
 	}
-	if cfg.Peer == nil || cfg.Peer.Key == (proto.NodeKey{}) {
+	if cfg.Peer == nil && deps.Control == nil {
 		return nil, ErrNoPeer
 	}
-	if !cfg.Peer.Addr.IsValid() || cfg.Peer.Addr.Port() == 0 {
-		return nil, fmt.Errorf("%w: 对端地址非法", ErrInvalidConfig)
+	if cfg.Peer != nil {
+		if cfg.Peer.Key == (proto.NodeKey{}) {
+			return nil, ErrNoPeer
+		}
+		if !cfg.Peer.Addr.IsValid() || cfg.Peer.Addr.Port() == 0 {
+			return nil, fmt.Errorf("%w: 对端地址非法", ErrInvalidConfig)
+		}
 	}
 	if deps.Tun == nil {
 		return nil, ErrMissingTun
@@ -140,7 +156,6 @@ func New(cfg Config, deps Deps) (Agent, error) {
 	}
 
 	tr := path.NewUDPTransport(conn)
-	tr.SetEndpoint(cfg.Peer.Key, cfg.Peer.Addr)
 
 	probe, err := NewProber(conn, cfg.NodeKey)
 	if err != nil {
@@ -149,26 +164,43 @@ func New(cfg Config, deps Deps) (Agent, error) {
 	}
 
 	a := &agentImpl{
-		cfg:    cfg,
-		deps:   deps,
-		mtu:    cfg.MTU,
-		conn:   conn,
-		tr:     tr,
-		probe:  probe,
-		tunnel: deps.Tunnel,
-		paths:  deps.Paths,
+		cfg:   cfg,
+		deps:  deps,
+		mtu:   cfg.MTU,
+		conn:  conn,
+		tr:    tr,
+		probe: probe,
+		tnl:   deps.Tunnel,
+		paths: deps.Paths,
+		ctl:   deps.Control,
+		peers: make(map[proto.NodeKey]*peerRoute),
+		byIP:  make(map[netip.Addr]proto.NodeKey),
+		links: make(map[relayKey]*relayLink),
 	}
-	if cfg.Relay != nil {
-		rc, err := relay.NewClient(relay.ClientConfig{Addr: cfg.Relay.Addr, Token: cfg.Relay.Token})
-		if err != nil {
-			_ = conn.Close()
-			return nil, fmt.Errorf("%w: %v", ErrInvalidConfig, err)
+	if ts, ok := deps.Control.(control.TokenSource); ok {
+		a.tokenSrc = ts
+	}
+	if cfg.Peer != nil {
+		tr.SetEndpoint(cfg.Peer.Key, cfg.Peer.Addr)
+
+		region := uint32(0)
+		if cfg.Relay != nil {
+			region = cfg.Relay.Region
 		}
-		a.relay = rc
-		a.relayHR, _ = rc.(relay.HomeReporter)
+		a.upsertPeer(proto.Peer{
+			Key:         cfg.Peer.Key,
+			RelayRegion: region,
+			Online:      true,
+			Endpoints: []proto.Endpoint{{
+				Family: endpointFamily(cfg.Peer.Addr.Addr()),
+				Addr:   cfg.Peer.Addr.Addr(),
+				Port:   cfg.Peer.Addr.Port(),
+				Kind:   proto.EndpointHost,
+			}},
+		})
 	}
-	if a.tunnel == nil {
-		a.tunnel = tunnel.NewManagerWithTransport(tunnel.NewHandshaker(cfg.NodeKey), a.switchTransport(), a.deliver)
+	if a.tnl == nil {
+		a.tnl = tunnel.NewManagerWithTransport(tunnel.NewHandshaker(cfg.NodeKey), a.switchTransport(), a.deliver)
 	}
 	if a.paths == nil {
 		a.paths = path.NewManager(probe, path.NewSelector(), tr)
@@ -176,12 +208,16 @@ func New(cfg Config, deps Deps) (Agent, error) {
 	return a, nil
 }
 
-// SetPeerAddr 更新对端 UDP 地址（NAT 映射变化或测试互通时使用）。
+// SetPeerAddr 更新静态对端 UDP 地址（NAT 变化或测试互通时使用）。
 func (a *agentImpl) SetPeerAddr(addr netip.AddrPort) {
-	a.mu.Lock()
 	a.cfg.Peer.Addr = addr
-	a.mu.Unlock()
 	a.tr.SetEndpoint(a.cfg.Peer.Key, addr)
+
+	a.mu.Lock()
+	if route := a.peers[a.cfg.Peer.Key]; route != nil {
+		route.endpoints = []netip.AddrPort{addr}
+	}
+	a.mu.Unlock()
 }
 
 // LocalAddr 返回本端 UDP 实际监听地址（Listen 为 :0 时用于互通）。
@@ -202,11 +238,11 @@ func (a *agentImpl) Run(ctx context.Context) error {
 
 	defer func() { _ = a.Close() }()
 
-	if err := a.paths.UpdatePeer(ctx, a.peerInfo()); err != nil {
+	if err := a.syncPaths(ctx); err != nil {
 		return err
 	}
 
-	errCh := make(chan error, 3)
+	errCh := make(chan error, 4)
 	var wg sync.WaitGroup
 
 	start := func(fn func(context.Context) error) {
@@ -225,8 +261,10 @@ func (a *agentImpl) Run(ctx context.Context) error {
 	start(a.tunLoop)
 	start(a.udpLoop)
 	start(a.paths.Run)
-	if a.relay != nil {
-		start(a.relayLoop)
+	if a.ctl != nil {
+		start(a.controlLoop)
+	} else {
+		a.startConfiguredRelay(ctx)
 	}
 
 	var runErr error
@@ -246,27 +284,47 @@ func (a *agentImpl) Run(ctx context.Context) error {
 
 // Status 返回当前状态。
 func (a *agentImpl) Status() Status {
-	st := Status{Peers: 1}
-	if _, ok := a.paths.Active(a.cfg.Peer.Key); ok {
-		st.ActivePaths = 1
+	a.mu.RLock()
+	defer a.mu.RUnlock()
+
+	st := Status{Peers: len(a.peers), NetmapVersion: a.version}
+	for key := range a.peers {
+		if _, ok := a.paths.Active(key); ok {
+			st.ActivePaths++
+		}
 	}
 	return st
 }
 
-// Close 关闭 socket、TUN 与会话，可重复调用。
+// Close 关闭 socket、TUN、中继连接与会话，可重复调用。
 func (a *agentImpl) Close() error {
 	a.once.Do(func() {
 		a.mu.Lock()
 		a.closed = true
 		tun := a.tun
+		links := make([]*relayLink, 0, len(a.links))
+		for _, link := range a.links {
+			links = append(links, link)
+		}
+		a.links = make(map[relayKey]*relayLink)
 		a.mu.Unlock()
 
 		if tun != nil {
 			_ = tun.Close()
 		}
+		for _, link := range links {
+			_ = link.client.Close()
+		}
 		_ = a.probe.Close()
-		_ = a.tunnel.Close()
+		_ = a.tnl.Close()
 		_ = a.conn.Close()
 	})
 	return nil
+}
+
+func endpointFamily(addr netip.Addr) proto.Family {
+	if addr.Is6() {
+		return proto.FamilyV6
+	}
+	return proto.FamilyV4
 }

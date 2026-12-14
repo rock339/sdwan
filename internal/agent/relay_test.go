@@ -108,10 +108,16 @@ func TestRelayFallbackLink(t *testing.T) {
 		time.Sleep(20 * time.Millisecond)
 	}
 	if a.Status().ActivePaths != 1 {
-		t.Fatalf("区域中继未被激活: aUp=%v bUp=%v aActive=%v", a.relayUp.Load(), b.relayUp.Load(), a.Status())
+		a.mu.RLock()
+		var key proto.NodeKey
+		for k := range a.peers {
+			key = k
+		}
+		a.mu.RUnlock()
+		t.Fatalf("区域中继未被激活: aUp=%v bUp=%v aActive=%v paths=%+v", a.relayUp(), b.relayUp(), a.Status(), a.paths.Paths(key))
 	}
-	if !b.relayUp.Load() {
-		t.Fatalf("B 中继未连通: aUp=%v bUp=%v", a.relayUp.Load(), b.relayUp.Load())
+	if !b.relayUp() {
+		t.Fatalf("B 中继未连通: aUp=%v bUp=%v", a.relayUp(), b.relayUp())
 	}
 
 	sendTun(t, tunA, []byte("via-relay"))

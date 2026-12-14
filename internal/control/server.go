@@ -29,9 +29,12 @@ var (
 	ErrNodeRevoked    = errors.New("control: node revoked")
 )
 
+// relayTokenTTL 单独成变量，便于测试缩短有效期验证轮换。
+var relayTokenTTL = relayTokenTTLDefault
+
 const (
-	// relayTokenTTL 是中继令牌有效期（终稿 §1.4：15 分钟）。
-	relayTokenTTL = 15 * time.Minute
+	// relayTokenTTLDefault 是中继令牌有效期（终稿 §1.4：15 分钟）。
+	relayTokenTTLDefault = 15 * time.Minute
 	// authNonceTTL 是 AUTH nonce 去重窗口。
 	authNonceTTL = 10 * time.Minute
 	// writeTimeout 是单帧写超时。
@@ -62,7 +65,9 @@ type member struct {
 	addrs   []netip.Prefix
 	eps     []proto.Endpoint
 	region  uint32
-	conns   map[*peerConn]struct{}
+	// relayAdvert 表示该节点声明可作对等中继。
+	relayAdvert bool
+	conns       map[*peerConn]struct{}
 }
 
 // peerConn 是一条控制通道连接。
@@ -108,6 +113,7 @@ func (s *server) Serve(ctx context.Context, ln net.Listener) error {
 		_ = srv.Shutdown(shutdownCtx)
 	}()
 	go s.revocationSweep(ctx)
+	go s.tokenRotation(ctx)
 
 	err := srv.Serve(ln)
 	if errors.Is(err, http.ErrServerClosed) {
@@ -381,9 +387,19 @@ func (s *server) handleFrame(_ context.Context, pc *peerConn, f Frame) error {
 		if err != nil {
 			return err
 		}
-		if sub == GeneralHomeRelay {
+		switch sub {
+		case GeneralHomeRelay:
 			region := body.Region
 			s.withMember(pc, func(m *member) { m.region = region })
+			s.bumpAndBroadcast(pc.netID)
+		case GeneralRelayAdvert:
+			region := body.Region
+			s.withMember(pc, func(m *member) {
+				m.relayAdvert = true
+				if region != 0 {
+					m.region = region
+				}
+			})
 			s.bumpAndBroadcast(pc.netID)
 		}
 
@@ -457,10 +473,20 @@ func (s *server) buildMapLocked(ns *netState, self proto.NodeKey) netmap.Map {
 			}
 			continue
 		}
+		eps := append([]proto.Endpoint(nil), mem.eps...)
+		if mem.relayAdvert && len(eps) > 0 {
+			// 广告对等中继：以首个可达地址的 TLS/443 作为中继端点。
+			eps = append(eps, proto.Endpoint{
+				Family: eps[0].Family,
+				Addr:   eps[0].Addr,
+				Port:   443,
+				Kind:   proto.EndpointRelay,
+			})
+		}
 		m.Peers = append(m.Peers, proto.Peer{
 			Key:         key,
 			Addrs:       append([]netip.Prefix(nil), mem.addrs...),
-			Endpoints:   append([]proto.Endpoint(nil), mem.eps...),
+			Endpoints:   eps,
 			RelayRegion: mem.region,
 			Online:      len(mem.conns) > 0,
 		})
@@ -471,6 +497,9 @@ func (s *server) buildMapLocked(ns *netState, self proto.NodeKey) netmap.Map {
 
 	if s.deps.Policy != nil {
 		m.Filters, _ = s.deps.Policy.Rules(ns.id)
+	}
+	if len(s.deps.Relays) > 0 {
+		m.Regions = append([]netmap.Region(nil), s.deps.Relays...)
 	}
 	return m
 }

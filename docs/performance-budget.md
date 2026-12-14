@@ -31,23 +31,27 @@
 | 包 | 预算 | 当前 |
 | --- | --- | --- |
 | `internal/tunnel` | 1200 | 1081 |
-| `internal/control` | 1450 | 1219 |
+| `internal/control` | 1450 | 1306 |
 | `internal/path` | 700 | 650 |
-| `internal/agent` | 640 | 564 |
+| `internal/agent` | 1000 | 884 |
 | `internal/store`（含 `sqlite` 子包） | 400 | 307 |
 | `internal/platform` | 420 | 351 |
 | `internal/netmap` | 260 | 193 |
 | `internal/token` | 120 | 83 |
-| `internal/relay` | 520 | 454 |
-| `internal/proto` | 80 | 55 |
+| `internal/relay` | 520 | 459 |
+| `internal/proto` | 80 | 67 |
 | `internal/acl` | 60 | 17 |
 | `internal/dns` | 60 | 25 |
 | `internal/compat` | 40 | 10 |
 | `internal/control/policy` | 40 | 3 |
 | `cmd/*`（各） | 60 | 20–25 |
-| **合计** | **5600** | **5094** |
+| **合计** | **6000** | **5501** |
 
-本轮（T3.3/T3.4/T1.6/T3.6）按 §1.2 流程上调了 `relay`/`platform`/`path`/`agent` 与合计预算：
+本轮（control 接入 agent）上调 `agent`（640→1000）与合计（5600→6000）：
+新增 netmap 驱动的多对端表、虚拟 IP 路由、区域/对等中继链路管理（含令牌轮换重建），
+共 +320 行；control 侧净增 87 行（relay 区域下发、令牌轮换、对等中继广告），仍在 1450 内。
+
+上一轮（T3.3/T3.4/T1.6/T3.6）按 §1.2 流程上调了 `relay`/`platform`/`path`/`agent` 与合计预算：
 新增中继服务端与客户端（454 行）、NAT 分类与中继选路（+96 行）、TUN 地址/路由/MSS（+152 行）、
 中继接入 agent（+137 行）。未新增抽象层，均为协议与状态机的必要实现。
 

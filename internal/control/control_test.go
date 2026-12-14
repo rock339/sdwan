@@ -1,6 +1,7 @@
 package control
 
 import (
+	"bytes"
 	"context"
 	"crypto/ed25519"
 	"crypto/rand"
@@ -127,7 +128,11 @@ func newTestEnv(t *testing.T) *testEnv {
 		t.Fatalf("GenerateKey: %v", err)
 	}
 	fs := newFakeStore()
-	srv, err := NewServer(ServerDeps{Store: fs, Signer: token.NewSigner(priv)})
+	srv, err := NewServer(ServerDeps{
+		Store:  fs,
+		Signer: token.NewSigner(priv),
+		Relays: []netmap.Region{{ID: 1, Name: "home", Hosts: []string{"127.0.0.1:8443"}}},
+	})
 	if err != nil {
 		t.Fatalf("NewServer: %v", err)
 	}
@@ -602,4 +607,78 @@ func TestRevokedNodeCannotReauth(t *testing.T) {
 		time.Sleep(100 * time.Millisecond)
 	}
 	t.Fatal("被吊销节点仍能认证")
+}
+
+func TestNetmapIncludesRelayRegions(t *testing.T) {
+	e := newTestEnv(t)
+	c, _ := e.newClient(t, 121)
+
+	m := waitNetmap(t, c, 3*time.Second, func(m netmap.Map) bool { return len(m.Regions) == 1 })
+	if m.Regions[0].Hosts[0] != "127.0.0.1:8443" {
+		t.Fatalf("relay hosts = %v", m.Regions[0].Hosts)
+	}
+}
+
+func TestPeerRelayAdvertisedInNetmap(t *testing.T) {
+	e := newTestEnv(t)
+	ctx := context.Background()
+
+	c1, _ := e.newClient(t, 123)
+	waitNetmap(t, c1, 3*time.Second, nil)
+
+	c2, node2 := e.newClient(t, 125)
+	waitNetmap(t, c2, 3*time.Second, nil)
+
+	if err := c2.ReportEndpoints(ctx, []proto.Endpoint{{
+		Family: proto.FamilyV4,
+		Addr:   netip.MustParseAddr("203.0.113.7"),
+		Port:   41641,
+		Kind:   proto.EndpointSTUN,
+	}}); err != nil {
+		t.Fatalf("ReportEndpoints: %v", err)
+	}
+	if err := c2.AdvertiseRelay(ctx, 1); err != nil {
+		t.Fatalf("AdvertiseRelay: %v", err)
+	}
+
+	m := waitNetmap(t, c1, 4*time.Second, func(m netmap.Map) bool {
+		p, ok := peerOf(m, node2)
+		if !ok {
+			return false
+		}
+		for _, ep := range p.Endpoints {
+			if ep.Kind == proto.EndpointRelay {
+				return true
+			}
+		}
+		return false
+	})
+	p, _ := peerOf(m, node2)
+	if p.RelayRegion != 1 {
+		t.Fatalf("RelayRegion = %d", p.RelayRegion)
+	}
+}
+
+func TestRelayTokenRotation(t *testing.T) {
+	old := relayTokenTTL
+	relayTokenTTL = 200 * time.Millisecond
+	t.Cleanup(func() { relayTokenTTL = old })
+
+	e := newTestEnv(t)
+	c, _ := e.newClient(t, 127)
+	waitNetmap(t, c, 3*time.Second, nil)
+
+	first := c.Token()
+	if len(first) == 0 {
+		t.Fatal("未收到初始令牌")
+	}
+
+	deadline := time.Now().Add(4 * time.Second)
+	for time.Now().Before(deadline) {
+		if tok := c.Token(); len(tok) > 0 && !bytes.Equal(tok, first) {
+			return // 已轮换
+		}
+		time.Sleep(20 * time.Millisecond)
+	}
+	t.Fatal("令牌未轮换")
 }

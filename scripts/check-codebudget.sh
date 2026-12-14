@@ -9,7 +9,7 @@ declare -A BUDGET=(
 	[internal/tunnel]=1200
 	[internal/control]=1450
 	[internal/path]=700
-	[internal/agent]=640
+	[internal/agent]=1000
 	[internal/store]=400
 	[internal/platform]=420
 	[internal/netmap]=260
@@ -24,7 +24,7 @@ declare -A BUDGET=(
 	[cmd/control]=60
 	[cmd/relay]=60
 )
-TOTAL_BUDGET=5600
+TOTAL_BUDGET=6000
 
 count_dir() {
 	local dir=$1

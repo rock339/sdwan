@@ -188,7 +188,8 @@ func (c *client) handle(f Frame) error {
 		if err := json.Unmarshal(f.Payload, &body); err != nil {
 			return err
 		}
-		if body.Expires > 0 && time.Now().Unix() >= body.Expires {
+		// Expires 为秒级时间戳；等于当前秒仍视为有效，避免短 TTL 时误丢。
+		if body.Expires > 0 && time.Now().Unix() > body.Expires {
 			return nil // 过期令牌直接丢弃，等待续期
 		}
 		c.mu.Lock()
@@ -207,6 +208,13 @@ func (c *client) handle(f Frame) error {
 	return nil
 }
 
+// Token 返回当前中继令牌的副本（实现 TokenSource）。
+func (c *client) Token() []byte {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	return append([]byte(nil), c.token...)
+}
+
 // Netmap 返回最新视图的订阅通道（容量 1，始终保留最新一份）。
 func (c *client) Netmap() <-chan netmap.Map { return c.updates }
 
@@ -220,6 +228,15 @@ func (c *client) ReportEndpoints(ctx context.Context, eps []proto.Endpoint) erro
 		return err
 	}
 	return c.send(ctx, Frame{Type: FrameUDP4Conn, Payload: body})
+}
+
+// AdvertiseRelay 向协调器声明本节点可作对等中继（实现 RelayAdvertiser）。
+func (c *client) AdvertiseRelay(ctx context.Context, region uint32) error {
+	body, err := encodeGeneral(GeneralRelayAdvert, generalBody{Region: region})
+	if err != nil {
+		return err
+	}
+	return c.send(ctx, Frame{Type: FrameGeneral, Payload: body})
 }
 
 // ReportHomeRelay 声明归属中继区域。
