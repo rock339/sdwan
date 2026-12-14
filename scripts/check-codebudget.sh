@@ -23,8 +23,10 @@ declare -A BUDGET=(
 	[cmd/agent]=170
 	[cmd/control]=145
 	[cmd/relay]=90
+	# 移动端桥接层（gomobile bind 目标）：只做 TUN/状态/密钥适配，协议选路仍复用 internal/agent。
+	[clients/bridge]=780
 )
-TOTAL_BUDGET=6850
+TOTAL_BUDGET=7630
 
 count_dir() {
 	local dir=$1

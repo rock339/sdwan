@@ -1,0 +1,13 @@
+local.properties
+.gradle/
+build/
+app/build/
+app/libs/*.aar
+*.iml
+.idea/
+captures/
+.externalNativeBuild/
+.cxx/
+
+# Gradle wrapper jar 必须提交（全局 gitignore 默认忽略 *.jar）
+!gradle/wrapper/gradle-wrapper.jar

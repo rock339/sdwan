@@ -77,6 +77,9 @@ type Deps struct {
 	ACL      acl.Engine
 	Resolver dns.Resolver
 	Relay    relay.Client
+	// ListenUDP 可选：替换默认的 net.ListenUDP。
+	// 移动端用它在 bind 前调用 VpnService.protect，避免隧道流量回环；为空时行为不变。
+	ListenUDP func(*net.UDPAddr) (*net.UDPConn, error)
 }
 
 // Status 是 agent 的对外状态。
@@ -171,7 +174,13 @@ func New(cfg Config, deps Deps) (Agent, error) {
 	if err != nil {
 		return nil, fmt.Errorf("%w: %v", ErrInvalidConfig, err)
 	}
-	conn, err := net.ListenUDP("udp", listenAddr)
+	listenUDP := deps.ListenUDP
+	if listenUDP == nil {
+		listenUDP = func(addr *net.UDPAddr) (*net.UDPConn, error) {
+			return net.ListenUDP("udp", addr)
+		}
+	}
+	conn, err := listenUDP(listenAddr)
 	if err != nil {
 		return nil, err
 	}

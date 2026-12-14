@@ -1,0 +1,8 @@
+<resources>
+    <!-- 仅作为 Compose 的宿主主题；界面配色全部来自 DsColor 设计变量。 -->
+    <style name="Theme.Sdwan" parent="android:style/Theme.Material.Light.NoActionBar">
+        <item name="android:statusBarColor">@android:color/transparent</item>
+        <item name="android:navigationBarColor">@android:color/transparent</item>
+        <item name="android:windowLightStatusBar">true</item>
+    </style>
+</resources>

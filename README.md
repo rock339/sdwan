@@ -24,7 +24,8 @@ ACL、DNS、五端客户端与 OpenWrt。
 - **策略与命名**：ACL 规则编译进 netmap、agent 出/入双向执行（默认拒绝）；虚拟域名记录 + hosts 交接。
 - **可观测**：control/agent 的 `/metrics`、结构化日志（`-log-level`）。
 - **交付物**：三二进制 CLI、`-version`、release 脚本（4 目标 + SHA256）、Docker compose demo、
-  Web 控制台、OpenWrt 打包物料、CI（构建/测试/lint/预算/交叉编译/静态校验/release 上传）。
+  Web 控制台、OpenWrt 打包物料、Android/iOS 客户端（源码 + gomobile 桥接 + 构建脚本）、
+  CI（构建/测试/lint/预算/交叉编译/静态校验/release 上传）。
 
 ## 架构
 
@@ -75,6 +76,9 @@ internal/agent/              装配层与数据流
 internal/{metrics,logging}/  最小指标与结构化日志
 web/                         Vue3 控制台（无构建步骤）
 clients/openwrt/             package Makefile、procd、UCI、nft、dnsmasq
+clients/android/             Kotlin + Compose + VpnService 客户端
+clients/ios/                 SwiftUI + NEPacketTunnelProvider 客户端
+clients/bridge/              gomobile 桥接层（Android AAR / iOS XCFramework）
 deploy/docker/               compose 一键两节点 demo
 docs/                        设计、CLI、runbook、预算、交付清单
 scripts/                     构建/发布/校验/冒烟/E2E 脚本
@@ -116,6 +120,41 @@ make check                      # 格式/vet/依赖方向/代码预算/单测
 `clients/openwrt/` 提供 package Makefile、procd init、UCI 配置、独立 nft 表（中继 443 限速 +
 TUN MSS 钳制）与 dnsmasq 接入脚本；产物可用 SDK 构建，或用 `scripts/package-openwrt.sh` 从发布
 二进制组装 ipk。**未在真机/opkg 验证**（见已知限制）。
+
+## 移动端（Android / iOS）
+
+移动端只做系统外壳：系统 TUN、socket 保护、登录/节点/连接状态界面；协议、Noise 握手、
+选路、中继与 ACL 全部复用同一套 Go 引擎（`internal/agent`），引擎行为不变。
+
+| 平台 | 技术栈 | TUN 注入 | 状态 |
+| --- | --- | --- | --- |
+| Android | Kotlin + Compose + `VpnService` + 前台服务 | `detachFd()` → Go | ✅ `assembleDebug` 与 JVM 单测（10/10）通过；UI 测试源码已写，无模拟器未跑 |
+| iOS | SwiftUI + `NEPacketTunnelProvider` + XCTest | `NEPacketTunnelFlow` → Go | ⚠️ 源码与 Xcode 工程已完成，**未编译**（本环境无 Xcode，见下） |
+
+- 桥接层 `clients/bridge` 用 `gomobile bind` 产出 AAR / XCFramework，暴露
+  `Prepare`（先取 netmap）、`Start(tunFd)` / `StartPacketFlow`、`Stop`、`Status` 等接口；
+  密钥由 Android Keystore / iOS Keychain 保管，Go 侧不落盘。
+- 连接分两阶段：先向控制面取 netmap，得到本机虚拟地址、对端与子网路由，再建立 TUN
+  （Android/iOS 都只允许在建接口时下发地址与路由）。
+- Android 在 bind 前调用 `VpnService.protect()`，并用
+  `addDisallowedApplication(自身包名)` 保证控制面/中继流量不回环；运行期路由不可热改，
+  netmap 新增路由需重连。
+- iOS 通过 App Group 共享非敏感配置，私钥存 Keychain；扩展内存上限约 15MB，
+  packetFlow 队列上限 256 包。Network Extension 需要开发者账号与
+  `packet-tunnel-provider` entitlement。
+
+构建与实测明细、权限/Entitlement 对照、两端后台限制与风险见
+[clients/README.md](clients/README.md)。
+
+```bash
+# Android（Linux/macOS，需 JDK 17 + SDK + NDK）
+./clients/android/scripts/build-aar.sh
+cd clients/android && ./gradlew :app:assembleDebug :app:testDebugUnitTest
+
+# iOS（仅 macOS + Xcode）
+./clients/ios/scripts/build-xcframework.sh
+cd clients/ios && xcodebuild -project SdwanApp.xcodeproj -scheme SdwanApp build
+```
 
 ## Docker demo
 
@@ -180,7 +219,8 @@ compose 自举网络与区域，起 control + relay + agent-a/agent-b（`NET_ADM
 
 ## 已知限制
 
-- Windows 无平台实现，不支持；macOS/iOS/Android 仅接口桩。
+- Windows 无平台实现，不支持；macOS 无客户端。Android/iOS 客户端已提供源码与构建脚本，
+  Android 完成编译与 JVM 单测，iOS 未编译（无 Xcode），真机网络矩阵均未验证。
 - 控制面单实例 SQLite；多副本需 PostgreSQL 与成员表列表能力（未实现）。
 - DNS 目前只提供 hosts 交接，未内置 UDP 53 服务；ACL 仅按节点虚拟网段/协议/端口匹配。
 - 路径遥测为 5s 尽力上报，仅当前生效路径；管理 REST 为单一共享令牌。

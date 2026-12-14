@@ -49,7 +49,12 @@
 | `cmd/agent` | 170 | 155 |
 | `cmd/control` | 145 | 131 |
 | `cmd/relay` | 90 | 88 |
-| **合计** | **6850** | **6777** |
+| `clients/bridge`（移动端桥接） | 780 | 722 |
+| **合计** | **7630** | **7506** |
+
+移动端桥接层（`clients/bridge`）单独计入预算：它只做系统 TUN（Android fd / iOS
+packetFlow）、socket protect、netmap 预取与状态回传，协议/握手/选路全部复用
+`internal/agent`；引擎侧仅新增一个可选的 `agent.Deps.ListenUDP`（约 10 行，默认路径不变）。
 
 本轮（compose demo / 指标 / 结构化日志）新增最小指标包（15 行）、control 与 agent 的
 `/metrics`（约 85 行）、`-log-level` 与 slog 结构化日志（约 55 行），并删除**无调用方**的

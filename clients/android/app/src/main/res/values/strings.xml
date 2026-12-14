@@ -1,0 +1,7 @@
+<resources>
+    <string name="app_name">SD-WAN</string>
+    <string name="notification_channel">SD-WAN 连接</string>
+    <string name="notification_channel_desc">保持隧道与中继连接存活</string>
+    <string name="notification_title">SD-WAN 已连接</string>
+    <string name="notification_text">正在转发虚拟网段流量</string>
+</resources>

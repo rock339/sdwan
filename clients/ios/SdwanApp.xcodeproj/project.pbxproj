@@ -1,0 +1,582 @@
+// !$*UTF8*$!
+{
+	archiveVersion = 1;
+	classes = {
+	};
+	objectVersion = 56;
+	objects = {
+
+/* Begin PBXBuildFile section */
+		00AB00000000000000000001 /* RootView.swift in Sources */ = {isa = PBXBuildFile; fileRef = 00AB00000000000000000002 /* RootView.swift */; };
+		00AB00000000000000000003 /* AppModel.swift in Sources */ = {isa = PBXBuildFile; fileRef = 00AB00000000000000000004 /* AppModel.swift */; };
+		00AB00000000000000000005 /* GoBridge.swift in Sources */ = {isa = PBXBuildFile; fileRef = 00AB00000000000000000006 /* GoBridge.swift */; };
+		00AB00000000000000000007 /* TunnelManager.swift in Sources */ = {isa = PBXBuildFile; fileRef = 00AB00000000000000000008 /* TunnelManager.swift */; };
+		00AB00000000000000000009 /* Theme.swift in Sources */ = {isa = PBXBuildFile; fileRef = 00AB0000000000000000000A /* Theme.swift */; };
+		00AB0000000000000000000B /* LoginView.swift in Sources */ = {isa = PBXBuildFile; fileRef = 00AB0000000000000000000C /* LoginView.swift */; };
+		00AB0000000000000000000D /* ConnectionView.swift in Sources */ = {isa = PBXBuildFile; fileRef = 00AB0000000000000000000E /* ConnectionView.swift */; };
+		00AB0000000000000000000F /* NodeListView.swift in Sources */ = {isa = PBXBuildFile; fileRef = 00AB00000000000000000010 /* NodeListView.swift */; };
+		00AB00000000000000000011 /* SdwanModels.swift in Sources */ = {isa = PBXBuildFile; fileRef = 00AB00000000000000000012 /* SdwanModels.swift */; };
+		00AB00000000000000000013 /* KeychainStore.swift in Sources */ = {isa = PBXBuildFile; fileRef = 00AB00000000000000000014 /* KeychainStore.swift */; };
+		00AB00000000000000000015 /* PacketTunnelProvider.swift in Sources */ = {isa = PBXBuildFile; fileRef = 00AB00000000000000000016 /* PacketTunnelProvider.swift */; };
+		00AB00000000000000000017 /* PacketFlowBridge.swift in Sources */ = {isa = PBXBuildFile; fileRef = 00AB00000000000000000018 /* PacketFlowBridge.swift */; };
+		00AB00000000000000000019 /* GoBridge.swift in Sources */ = {isa = PBXBuildFile; fileRef = 00AB00000000000000000006 /* GoBridge.swift */; };
+		00AB0000000000000000001A /* SdwanModels.swift in Sources */ = {isa = PBXBuildFile; fileRef = 00AB00000000000000000012 /* SdwanModels.swift */; };
+		00AB0000000000000000001B /* KeychainStore.swift in Sources */ = {isa = PBXBuildFile; fileRef = 00AB00000000000000000014 /* KeychainStore.swift */; };
+		00AB0000000000000000001C /* TunnelStateMachineTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = 00AB0000000000000000001D /* TunnelStateMachineTests.swift */; };
+		00AB0000000000000000001E /* SessionConfigTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = 00AB0000000000000000001F /* SessionConfigTests.swift */; };
+		00AB00000000000000000020 /* SdwanMobile.xcframework in Frameworks */ = {isa = PBXBuildFile; fileRef = 00AB00000000000000000021 /* SdwanMobile.xcframework */; };
+		00AB00000000000000000022 /* SdwanMobile.xcframework in Frameworks */ = {isa = PBXBuildFile; fileRef = 00AB00000000000000000021 /* SdwanMobile.xcframework */; };
+		00AB00000000000000000023 /* SdwanPacketTunnel.appex in Embed App Extensions */ = {isa = PBXBuildFile; fileRef = 00AB00000000000000000024 /* SdwanPacketTunnel.appex */; };
+		00AB00000000000000000025 /* SdwanMobile.xcframework in Embed Frameworks */ = {isa = PBXBuildFile; fileRef = 00AB00000000000000000021 /* SdwanMobile.xcframework */; };
+/* End PBXBuildFile section */
+
+/* Begin PBXContainerItemProxy section */
+		00AB00000000000000000026 /* PBXContainerItemProxy */ = {
+			isa = PBXContainerItemProxy;
+			containerPortal = 00AB00000000000000000027 /* Project object */;
+			proxyType = 1;
+			remoteGlobalIDString = 00AB00000000000000000028;
+			remoteInfo = SdwanPacketTunnel;
+		};
+		00AB00000000000000000029 /* PBXContainerItemProxy */ = {
+			isa = PBXContainerItemProxy;
+			containerPortal = 00AB00000000000000000027 /* Project object */;
+			proxyType = 1;
+			remoteGlobalIDString = 00AB0000000000000000002A;
+			remoteInfo = SdwanApp;
+		};
+/* End PBXContainerItemProxy section */
+
+/* Begin PBXCopyFilesBuildPhase section */
+		00AB0000000000000000002B /* Embed App Extensions */ = {
+			isa = PBXCopyFilesBuildPhase;
+			buildActionMask = 2147483647;
+			files = (
+				00AB00000000000000000023 /* SdwanPacketTunnel.appex in Embed App Extensions */,
+			);
+			name = "Embed App Extensions";
+			runOnlyForDeploymentPostprocessing = 0;
+			dstSubfolderSpec = 13;
+		};
+		00AB0000000000000000002C /* Embed Frameworks */ = {
+			isa = PBXCopyFilesBuildPhase;
+			buildActionMask = 2147483647;
+			files = (
+				00AB00000000000000000025 /* SdwanMobile.xcframework in Embed Frameworks */,
+			);
+			name = "Embed Frameworks";
+			runOnlyForDeploymentPostprocessing = 0;
+			dstSubfolderSpec = 10;
+		};
+/* End PBXCopyFilesBuildPhase section */
+
+/* Begin PBXFileReference section */
+		00AB00000000000000000002 /* RootView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = RootView.swift; sourceTree = "<group>"; };
+		00AB00000000000000000004 /* AppModel.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = AppModel.swift; sourceTree = "<group>"; };
+		00AB00000000000000000006 /* GoBridge.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = GoBridge.swift; sourceTree = "<group>"; };
+		00AB00000000000000000008 /* TunnelManager.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = TunnelManager.swift; sourceTree = "<group>"; };
+		00AB0000000000000000000A /* Theme.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Theme.swift; sourceTree = "<group>"; };
+		00AB0000000000000000000C /* LoginView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = LoginView.swift; sourceTree = "<group>"; };
+		00AB0000000000000000000E /* ConnectionView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ConnectionView.swift; sourceTree = "<group>"; };
+		00AB00000000000000000010 /* NodeListView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = NodeListView.swift; sourceTree = "<group>"; };
+		00AB00000000000000000012 /* SdwanModels.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = SdwanModels.swift; sourceTree = "<group>"; };
+		00AB00000000000000000014 /* KeychainStore.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = KeychainStore.swift; sourceTree = "<group>"; };
+		00AB0000000000000000002D /* Info.plist */ = {isa = PBXFileReference; lastKnownFileType = text.plist.xml; path = Info.plist; sourceTree = "<group>"; };
+		00AB0000000000000000002E /* SdwanApp.entitlements */ = {isa = PBXFileReference; lastKnownFileType = text.plist.entitlements; path = SdwanApp.entitlements; sourceTree = "<group>"; };
+		00AB00000000000000000016 /* PacketTunnelProvider.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = PacketTunnelProvider.swift; sourceTree = "<group>"; };
+		00AB00000000000000000018 /* PacketFlowBridge.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = PacketFlowBridge.swift; sourceTree = "<group>"; };
+		00AB0000000000000000002F /* Info.plist */ = {isa = PBXFileReference; lastKnownFileType = text.plist.xml; path = Info.plist; sourceTree = "<group>"; };
+		00AB00000000000000000030 /* SdwanPacketTunnel.entitlements */ = {isa = PBXFileReference; lastKnownFileType = text.plist.entitlements; path = SdwanPacketTunnel.entitlements; sourceTree = "<group>"; };
+		00AB0000000000000000001D /* TunnelStateMachineTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = TunnelStateMachineTests.swift; sourceTree = "<group>"; };
+		00AB0000000000000000001F /* SessionConfigTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = SessionConfigTests.swift; sourceTree = "<group>"; };
+		00AB00000000000000000021 /* SdwanMobile.xcframework */ = {isa = PBXFileReference; lastKnownFileType = wrapper.xcframework; path = SdwanMobile.xcframework; sourceTree = "<group>"; };
+		00AB00000000000000000031 /* SdwanApp.app */ = {isa = PBXFileReference; explicitFileType = wrapper.application; includeInIndex = 0; path = SdwanApp.app; sourceTree = BUILT_PRODUCTS_DIR; };
+		00AB00000000000000000024 /* SdwanPacketTunnel.appex */ = {isa = PBXFileReference; explicitFileType = "wrapper.app-extension"; includeInIndex = 0; path = SdwanPacketTunnel.appex; sourceTree = BUILT_PRODUCTS_DIR; };
+		00AB00000000000000000032 /* SdwanTests.xctest */ = {isa = PBXFileReference; explicitFileType = wrapper.cfbundle; includeInIndex = 0; path = SdwanTests.xctest; sourceTree = BUILT_PRODUCTS_DIR; };
+/* End PBXFileReference section */
+
+/* Begin PBXFrameworksBuildPhase section */
+		00AB00000000000000000033 /* Frameworks */ = {
+			isa = PBXFrameworksBuildPhase;
+			buildActionMask = 2147483647;
+			files = (
+				00AB00000000000000000020 /* SdwanMobile.xcframework in Frameworks */,
+			);
+			runOnlyForDeploymentPostprocessing = 0;
+		};
+		00AB00000000000000000034 /* Frameworks */ = {
+			isa = PBXFrameworksBuildPhase;
+			buildActionMask = 2147483647;
+			files = (
+				00AB00000000000000000022 /* SdwanMobile.xcframework in Frameworks */,
+			);
+			runOnlyForDeploymentPostprocessing = 0;
+		};
+		00AB00000000000000000035 /* Frameworks */ = {
+			isa = PBXFrameworksBuildPhase;
+			buildActionMask = 2147483647;
+			files = (
+			);
+			runOnlyForDeploymentPostprocessing = 0;
+		};
+/* End PBXFrameworksBuildPhase section */
+
+/* Begin PBXGroup section */
+		00AB00000000000000000036 = {
+			isa = PBXGroup;
+			children = (
+				00AB00000000000000000037 /* SdwanApp */,
+				00AB00000000000000000038 /* SdwanPacketTunnel */,
+				00AB00000000000000000039 /* SdwanTests */,
+				00AB0000000000000000003A /* Frameworks */,
+				00AB0000000000000000003B /* Products */,
+			);
+			sourceTree = "<group>";
+		};
+		00AB00000000000000000037 /* SdwanApp */ = {
+			isa = PBXGroup;
+			children = (
+				00AB00000000000000000002 /* RootView.swift */,
+				00AB00000000000000000004 /* AppModel.swift */,
+				00AB00000000000000000006 /* GoBridge.swift */,
+				00AB00000000000000000008 /* TunnelManager.swift */,
+				00AB0000000000000000000A /* Theme.swift */,
+				00AB0000000000000000000C /* LoginView.swift */,
+				00AB0000000000000000000E /* ConnectionView.swift */,
+				00AB00000000000000000010 /* NodeListView.swift */,
+				00AB0000000000000000003C /* Shared */,
+				00AB0000000000000000002D /* Info.plist */,
+				00AB0000000000000000002E /* SdwanApp.entitlements */,
+			);
+			path = SdwanApp;
+			sourceTree = "<group>";
+		};
+		00AB0000000000000000003C /* Shared */ = {
+			isa = PBXGroup;
+			children = (
+				00AB00000000000000000012 /* SdwanModels.swift */,
+				00AB00000000000000000014 /* KeychainStore.swift */,
+			);
+			path = Shared;
+			sourceTree = "<group>";
+		};
+		00AB00000000000000000038 /* SdwanPacketTunnel */ = {
+			isa = PBXGroup;
+			children = (
+				00AB00000000000000000016 /* PacketTunnelProvider.swift */,
+				00AB00000000000000000018 /* PacketFlowBridge.swift */,
+				00AB0000000000000000002F /* ExtInfo.plist */,
+				00AB00000000000000000030 /* ExtEntitlements */,
+			);
+			path = SdwanPacketTunnel;
+			sourceTree = "<group>";
+		};
+		00AB00000000000000000039 /* SdwanTests */ = {
+			isa = PBXGroup;
+			children = (
+				00AB0000000000000000001D /* TunnelStateMachineTests.swift */,
+				00AB0000000000000000001F /* SessionConfigTests.swift */,
+			);
+			path = SdwanTests;
+			sourceTree = "<group>";
+		};
+		00AB0000000000000000003A /* Frameworks */ = {
+			isa = PBXGroup;
+			children = (
+				00AB00000000000000000021 /* SdwanMobile.xcframework */,
+			);
+			path = Frameworks;
+			sourceTree = "<group>";
+		};
+		00AB0000000000000000003B /* Products */ = {
+			isa = PBXGroup;
+			children = (
+				00AB00000000000000000031 /* SdwanApp.app */,
+				00AB00000000000000000024 /* SdwanPacketTunnel.appex */,
+				00AB00000000000000000032 /* SdwanTests.xctest */,
+			);
+			name = Products;
+			sourceTree = "<group>";
+		};
+/* End PBXGroup section */
+
+/* Begin PBXNativeTarget section */
+		00AB0000000000000000002A /* SdwanApp */ = {
+			isa = PBXNativeTarget;
+			buildConfigurationList = 00AB0000000000000000003D /* Build configuration list for PBXNativeTarget "SdwanApp" */;
+			buildPhases = (
+				00AB0000000000000000003E /* Sources */,
+				00AB00000000000000000033 /* Frameworks */,
+				00AB0000000000000000003F /* Resources */,
+				00AB0000000000000000002B /* Embed App Extensions */,
+				00AB0000000000000000002C /* Embed Frameworks */,
+			);
+			buildRules = (
+			);
+			dependencies = (
+				00AB00000000000000000040 /* PBXTargetDependency */,
+			);
+			name = SdwanApp;
+			productName = SdwanApp;
+			productReference = 00AB00000000000000000031 /* SdwanApp.app */;
+			productType = "com.apple.product-type.application";
+		};
+		00AB00000000000000000028 /* SdwanPacketTunnel */ = {
+			isa = PBXNativeTarget;
+			buildConfigurationList = 00AB00000000000000000041 /* Build configuration list for PBXNativeTarget "SdwanPacketTunnel" */;
+			buildPhases = (
+				00AB00000000000000000042 /* Sources */,
+				00AB00000000000000000034 /* Frameworks */,
+				00AB00000000000000000043 /* Resources */,
+			);
+			buildRules = (
+			);
+			dependencies = (
+			);
+			name = SdwanPacketTunnel;
+			productName = SdwanPacketTunnel;
+			productReference = 00AB00000000000000000024 /* SdwanPacketTunnel.appex */;
+			productType = "com.apple.product-type.app-extension";
+		};
+		00AB00000000000000000044 /* SdwanTests */ = {
+			isa = PBXNativeTarget;
+			buildConfigurationList = 00AB00000000000000000045 /* Build configuration list for PBXNativeTarget "SdwanTests" */;
+			buildPhases = (
+				00AB00000000000000000046 /* Sources */,
+				00AB00000000000000000035 /* Frameworks */,
+				00AB00000000000000000047 /* Resources */,
+			);
+			buildRules = (
+			);
+			dependencies = (
+				00AB00000000000000000048 /* PBXTargetDependency */,
+			);
+			name = SdwanTests;
+			productName = SdwanTests;
+			productReference = 00AB00000000000000000032 /* SdwanTests.xctest */;
+			productType = "com.apple.product-type.bundle.unit-test";
+		};
+/* End PBXNativeTarget section */
+
+/* Begin PBXProject section */
+		00AB00000000000000000027 /* Project object */ = {
+			isa = PBXProject;
+			attributes = {
+				BuildIndependentTargetsInParallel = 1;
+				LastUpgradeCheck = 1500;
+				TargetAttributes = {
+					00AB0000000000000000002A = {
+						CreatedOnToolsVersion = 15.0;
+					};
+					00AB00000000000000000028 = {
+						CreatedOnToolsVersion = 15.0;
+					};
+					00AB00000000000000000044 = {
+						CreatedOnToolsVersion = 15.0;
+						TestTargetID = 00AB0000000000000000002A;
+					};
+				};
+			};
+			buildConfigurationList = 00AB00000000000000000049 /* Build configuration list for PBXProject "SdwanApp" */;
+			compatibilityVersion = "Xcode 14.0";
+			developmentRegion = en;
+			hasScannedForEncodings = 0;
+			knownRegions = (
+				en,
+				Base,
+			);
+			mainGroup = 00AB00000000000000000036;
+			productRefGroup = 00AB0000000000000000003B /* Products */;
+			projectDirPath = "";
+			projectRoot = "";
+			targets = (
+				00AB0000000000000000002A /* SdwanApp */,
+				00AB00000000000000000028 /* SdwanPacketTunnel */,
+				00AB00000000000000000044 /* SdwanTests */,
+			);
+		};
+/* End PBXProject section */
+
+/* Begin PBXResourcesBuildPhase section */
+		00AB0000000000000000003F /* Resources */ = {
+			isa = PBXResourcesBuildPhase;
+			buildActionMask = 2147483647;
+			files = (
+			);
+			runOnlyForDeploymentPostprocessing = 0;
+		};
+		00AB00000000000000000043 /* Resources */ = {
+			isa = PBXResourcesBuildPhase;
+			buildActionMask = 2147483647;
+			files = (
+			);
+			runOnlyForDeploymentPostprocessing = 0;
+		};
+		00AB00000000000000000047 /* Resources */ = {
+			isa = PBXResourcesBuildPhase;
+			buildActionMask = 2147483647;
+			files = (
+			);
+			runOnlyForDeploymentPostprocessing = 0;
+		};
+/* End PBXResourcesBuildPhase section */
+
+/* Begin PBXSourcesBuildPhase section */
+		00AB0000000000000000003E /* Sources */ = {
+			isa = PBXSourcesBuildPhase;
+			buildActionMask = 2147483647;
+			files = (
+				00AB00000000000000000001 /* RootView.swift in Sources */,
+				00AB00000000000000000003 /* AppModel.swift in Sources */,
+				00AB00000000000000000005 /* GoBridge.swift in Sources */,
+				00AB00000000000000000007 /* TunnelManager.swift in Sources */,
+				00AB00000000000000000009 /* Theme.swift in Sources */,
+				00AB0000000000000000000B /* LoginView.swift in Sources */,
+				00AB0000000000000000000D /* ConnectionView.swift in Sources */,
+				00AB0000000000000000000F /* NodeListView.swift in Sources */,
+				00AB00000000000000000011 /* SdwanModels.swift in Sources */,
+				00AB00000000000000000013 /* KeychainStore.swift in Sources */,
+			);
+			runOnlyForDeploymentPostprocessing = 0;
+		};
+		00AB00000000000000000042 /* Sources */ = {
+			isa = PBXSourcesBuildPhase;
+			buildActionMask = 2147483647;
+			files = (
+				00AB00000000000000000015 /* PacketTunnelProvider.swift in Sources */,
+				00AB00000000000000000017 /* PacketFlowBridge.swift in Sources */,
+				00AB00000000000000000019 /* GoBridge.swift in Sources */,
+				00AB0000000000000000001A /* SdwanModels.swift in Sources */,
+				00AB0000000000000000001B /* KeychainStore.swift in Sources */,
+			);
+			runOnlyForDeploymentPostprocessing = 0;
+		};
+		00AB00000000000000000046 /* Sources */ = {
+			isa = PBXSourcesBuildPhase;
+			buildActionMask = 2147483647;
+			files = (
+				00AB0000000000000000001C /* TunnelStateMachineTests.swift in Sources */,
+				00AB0000000000000000001E /* SessionConfigTests.swift in Sources */,
+			);
+			runOnlyForDeploymentPostprocessing = 0;
+		};
+/* End PBXSourcesBuildPhase section */
+
+/* Begin PBXTargetDependency section */
+		00AB00000000000000000040 /* PBXTargetDependency */ = {
+			isa = PBXTargetDependency;
+			target = 00AB00000000000000000028 /* SdwanPacketTunnel */;
+			targetProxy = 00AB00000000000000000026 /* PBXContainerItemProxy */;
+		};
+		00AB00000000000000000048 /* PBXTargetDependency */ = {
+			isa = PBXTargetDependency;
+			target = 00AB0000000000000000002A /* SdwanApp */;
+			targetProxy = 00AB00000000000000000029 /* PBXContainerItemProxy */;
+		};
+/* End PBXTargetDependency section */
+
+/* Begin XCBuildConfiguration section */
+		00AB0000000000000000004A /* Debug */ = {
+			isa = XCBuildConfiguration;
+			buildSettings = {
+				ALWAYS_SEARCH_USER_PATHS = NO;
+				CLANG_ENABLE_MODULES = YES;
+				CLANG_ENABLE_OBJC_ARC = YES;
+				COPY_PHASE_STRIP = NO;
+				DEBUG_INFORMATION_FORMAT = dwarf;
+				ENABLE_TESTABILITY = YES;
+				GCC_C_LANGUAGE_STANDARD = gnu17;
+				GCC_OPTIMIZATION_LEVEL = 0;
+				GCC_PREPROCESSOR_DEFINITIONS = (
+					"DEBUG=1",
+					"$(inherited)",
+				);
+				IPHONEOS_DEPLOYMENT_TARGET = 16.0;
+				MTL_ENABLE_DEBUG_INFO = INCLUDE_SOURCE;
+				ONLY_ACTIVE_ARCH = YES;
+				SDKROOT = iphoneos;
+				SWIFT_ACTIVE_COMPILATION_CONDITIONS = DEBUG;
+				SWIFT_OPTIMIZATION_LEVEL = "-Onone";
+				SWIFT_VERSION = 5.0;
+			};
+			name = Debug;
+		};
+		00AB0000000000000000004B /* Release */ = {
+			isa = XCBuildConfiguration;
+			buildSettings = {
+				ALWAYS_SEARCH_USER_PATHS = NO;
+				CLANG_ENABLE_MODULES = YES;
+				CLANG_ENABLE_OBJC_ARC = YES;
+				COPY_PHASE_STRIP = NO;
+				DEBUG_INFORMATION_FORMAT = "dwarf-with-dsym";
+				ENABLE_NS_ASSERTIONS = NO;
+				GCC_C_LANGUAGE_STANDARD = gnu17;
+				IPHONEOS_DEPLOYMENT_TARGET = 16.0;
+				MTL_ENABLE_DEBUG_INFO = NO;
+				SDKROOT = iphoneos;
+				SWIFT_COMPILATION_MODE = wholemodule;
+				SWIFT_OPTIMIZATION_LEVEL = "-O";
+				SWIFT_VERSION = 5.0;
+				VALIDATE_PRODUCT = YES;
+			};
+			name = Release;
+		};
+		00AB0000000000000000004C /* Debug */ = {
+			isa = XCBuildConfiguration;
+			buildSettings = {
+				CODE_SIGN_ENTITLEMENTS = SdwanApp/SdwanApp.entitlements;
+				CODE_SIGN_STYLE = Automatic;
+				CURRENT_PROJECT_VERSION = 1;
+				GENERATE_INFOPLIST_FILE = NO;
+				INFOPLIST_FILE = SdwanApp/Info.plist;
+				LD_RUNPATH_SEARCH_PATHS = (
+					"$(inherited)",
+					"@executable_path/Frameworks",
+				);
+				MARKETING_VERSION = 0.1.0;
+				PRODUCT_BUNDLE_IDENTIFIER = com.sdwan.client;
+				PRODUCT_NAME = "$(TARGET_NAME)";
+				SWIFT_EMIT_LOC_STRINGS = YES;
+				TARGETED_DEVICE_FAMILY = "1,2";
+			};
+			name = Debug;
+		};
+		00AB0000000000000000004D /* Release */ = {
+			isa = XCBuildConfiguration;
+			buildSettings = {
+				CODE_SIGN_ENTITLEMENTS = SdwanApp/SdwanApp.entitlements;
+				CODE_SIGN_STYLE = Automatic;
+				CURRENT_PROJECT_VERSION = 1;
+				GENERATE_INFOPLIST_FILE = NO;
+				INFOPLIST_FILE = SdwanApp/Info.plist;
+				LD_RUNPATH_SEARCH_PATHS = (
+					"$(inherited)",
+					"@executable_path/Frameworks",
+				);
+				MARKETING_VERSION = 0.1.0;
+				PRODUCT_BUNDLE_IDENTIFIER = com.sdwan.client;
+				PRODUCT_NAME = "$(TARGET_NAME)";
+				SWIFT_EMIT_LOC_STRINGS = YES;
+				TARGETED_DEVICE_FAMILY = "1,2";
+			};
+			name = Release;
+		};
+		00AB0000000000000000004E /* Debug */ = {
+			isa = XCBuildConfiguration;
+			buildSettings = {
+				APPLICATION_EXTENSION_API_ONLY = YES;
+				CODE_SIGN_ENTITLEMENTS = SdwanPacketTunnel/SdwanPacketTunnel.entitlements;
+				CODE_SIGN_STYLE = Automatic;
+				CURRENT_PROJECT_VERSION = 1;
+				GENERATE_INFOPLIST_FILE = NO;
+				INFOPLIST_FILE = SdwanPacketTunnel/Info.plist;
+				LD_RUNPATH_SEARCH_PATHS = (
+					"$(inherited)",
+					"@executable_path/Frameworks",
+					"@executable_path/../../Frameworks",
+				);
+				MARKETING_VERSION = 0.1.0;
+				PRODUCT_BUNDLE_IDENTIFIER = com.sdwan.client.PacketTunnel;
+				PRODUCT_NAME = "$(TARGET_NAME)";
+				SKIP_INSTALL = YES;
+				TARGETED_DEVICE_FAMILY = "1,2";
+			};
+			name = Debug;
+		};
+		00AB0000000000000000004F /* Release */ = {
+			isa = XCBuildConfiguration;
+			buildSettings = {
+				APPLICATION_EXTENSION_API_ONLY = YES;
+				CODE_SIGN_ENTITLEMENTS = SdwanPacketTunnel/SdwanPacketTunnel.entitlements;
+				CODE_SIGN_STYLE = Automatic;
+				CURRENT_PROJECT_VERSION = 1;
+				GENERATE_INFOPLIST_FILE = NO;
+				INFOPLIST_FILE = SdwanPacketTunnel/Info.plist;
+				LD_RUNPATH_SEARCH_PATHS = (
+					"$(inherited)",
+					"@executable_path/Frameworks",
+					"@executable_path/../../Frameworks",
+				);
+				MARKETING_VERSION = 0.1.0;
+				PRODUCT_BUNDLE_IDENTIFIER = com.sdwan.client.PacketTunnel;
+				PRODUCT_NAME = "$(TARGET_NAME)";
+				SKIP_INSTALL = YES;
+				TARGETED_DEVICE_FAMILY = "1,2";
+			};
+			name = Release;
+		};
+		00AB00000000000000000050 /* Debug */ = {
+			isa = XCBuildConfiguration;
+			buildSettings = {
+				BUNDLE_LOADER = "$(TEST_HOST)";
+				CODE_SIGN_STYLE = Automatic;
+				CURRENT_PROJECT_VERSION = 1;
+				GENERATE_INFOPLIST_FILE = YES;
+				MARKETING_VERSION = 0.1.0;
+				PRODUCT_BUNDLE_IDENTIFIER = com.sdwan.client.tests;
+				PRODUCT_NAME = "$(TARGET_NAME)";
+				SWIFT_EMIT_LOC_STRINGS = NO;
+				TARGETED_DEVICE_FAMILY = "1,2";
+				TEST_HOST = "$(BUILT_PRODUCTS_DIR)/SdwanApp.app/$(BUNDLE_EXECUTABLE_FOLDER_PATH)/SdwanApp";
+			};
+			name = Debug;
+		};
+		00AB00000000000000000051 /* Release */ = {
+			isa = XCBuildConfiguration;
+			buildSettings = {
+				BUNDLE_LOADER = "$(TEST_HOST)";
+				CODE_SIGN_STYLE = Automatic;
+				CURRENT_PROJECT_VERSION = 1;
+				GENERATE_INFOPLIST_FILE = YES;
+				MARKETING_VERSION = 0.1.0;
+				PRODUCT_BUNDLE_IDENTIFIER = com.sdwan.client.tests;
+				PRODUCT_NAME = "$(TARGET_NAME)";
+				SWIFT_EMIT_LOC_STRINGS = NO;
+				TARGETED_DEVICE_FAMILY = "1,2";
+				TEST_HOST = "$(BUILT_PRODUCTS_DIR)/SdwanApp.app/$(BUNDLE_EXECUTABLE_FOLDER_PATH)/SdwanApp";
+			};
+			name = Release;
+		};
+/* End XCBuildConfiguration section */
+
+/* Begin XCConfigurationList section */
+		00AB00000000000000000049 /* Build configuration list for PBXProject "SdwanApp" */ = {
+			isa = XCConfigurationList;
+			buildConfigurations = (
+				00AB0000000000000000004A /* Debug */,
+				00AB0000000000000000004B /* Release */,
+			);
+			defaultConfigurationIsVisible = 0;
+			defaultConfigurationName = Release;
+		};
+		00AB0000000000000000003D /* Build configuration list for PBXNativeTarget "SdwanApp" */ = {
+			isa = XCConfigurationList;
+			buildConfigurations = (
+				00AB0000000000000000004C /* Debug */,
+				00AB0000000000000000004D /* Release */,
+			);
+			defaultConfigurationIsVisible = 0;
+			defaultConfigurationName = Release;
+		};
+		00AB00000000000000000041 /* Build configuration list for PBXNativeTarget "SdwanPacketTunnel" */ = {
+			isa = XCConfigurationList;
+			buildConfigurations = (
+				00AB0000000000000000004E /* Debug */,
+				00AB0000000000000000004F /* Release */,
+			);
+			defaultConfigurationIsVisible = 0;
+			defaultConfigurationName = Release;
+		};
+		00AB00000000000000000045 /* Build configuration list for PBXNativeTarget "SdwanTests" */ = {
+			isa = XCConfigurationList;
+			buildConfigurations = (
+				00AB00000000000000000050 /* Debug */,
+				00AB00000000000000000051 /* Release */,
+			);
+			defaultConfigurationIsVisible = 0;
+			defaultConfigurationName = Release;
+		};
+/* End XCConfigurationList section */
+	};
+	rootObject = 00AB00000000000000000027 /* Project object */;
+}

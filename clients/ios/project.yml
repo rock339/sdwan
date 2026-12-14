@@ -1,0 +1,99 @@
+# XcodeGen 工程定义（可选）。
+#
+# 仓库同时提交了手写的 SdwanApp.xcodeproj，可直接打开；本文件用于在 XcodeGen
+# 环境下重新生成同一套 target，避免工程文件与源码漂移：
+#
+#   brew install xcodegen
+#   cd clients/ios && xcodegen generate
+#
+# 依赖：先运行 scripts/build-xcframework.sh 生成 Frameworks/SdwanMobile.xcframework。
+name: SdwanApp
+options:
+  bundleIdPrefix: com.sdwan.client
+  deploymentTarget:
+    iOS: "16.0"
+  createIntermediateGroups: true
+  groupSortPosition: top
+
+settings:
+  base:
+    SWIFT_VERSION: "5.0"
+    IPHONEOS_DEPLOYMENT_TARGET: "16.0"
+    MARKETING_VERSION: "0.1.0"
+    CURRENT_PROJECT_VERSION: "1"
+    CODE_SIGN_STYLE: Automatic
+    ENABLE_BITCODE: NO
+
+targets:
+  SdwanApp:
+    type: application
+    platform: iOS
+    sources:
+      - path: SdwanApp
+        excludes:
+          - "Info.plist"
+          - "*.entitlements"
+    settings:
+      base:
+        PRODUCT_BUNDLE_IDENTIFIER: com.sdwan.client
+        INFOPLIST_FILE: SdwanApp/Info.plist
+        GENERATE_INFOPLIST_FILE: NO
+        CODE_SIGN_ENTITLEMENTS: SdwanApp/SdwanApp.entitlements
+        TARGETED_DEVICE_FAMILY: "1,2"
+        LD_RUNPATH_SEARCH_PATHS: "$(inherited) @executable_path/Frameworks"
+    dependencies:
+      - framework: Frameworks/SdwanMobile.xcframework
+        embed: true
+        codeSign: true
+      - target: SdwanPacketTunnel
+        embed: true
+        codeSign: true
+
+  SdwanPacketTunnel:
+    type: app-extension
+    platform: iOS
+    sources:
+      - path: SdwanPacketTunnel
+        excludes:
+          - "Info.plist"
+          - "*.entitlements"
+      - path: SdwanApp/Shared
+      - path: SdwanApp/GoBridge.swift
+    settings:
+      base:
+        PRODUCT_BUNDLE_IDENTIFIER: com.sdwan.client.PacketTunnel
+        INFOPLIST_FILE: SdwanPacketTunnel/Info.plist
+        GENERATE_INFOPLIST_FILE: NO
+        CODE_SIGN_ENTITLEMENTS: SdwanPacketTunnel/SdwanPacketTunnel.entitlements
+        APPLICATION_EXTENSION_API_ONLY: YES
+        SKIP_INSTALL: YES
+        TARGETED_DEVICE_FAMILY: "1,2"
+        LD_RUNPATH_SEARCH_PATHS: "$(inherited) @executable_path/Frameworks @executable_path/../../Frameworks"
+    dependencies:
+      - framework: Frameworks/SdwanMobile.xcframework
+        embed: false
+        codeSign: true
+
+  SdwanTests:
+    type: bundle.unit-test
+    platform: iOS
+    sources:
+      - path: SdwanTests
+    dependencies:
+      - target: SdwanApp
+    settings:
+      base:
+        PRODUCT_BUNDLE_IDENTIFIER: com.sdwan.client.tests
+        GENERATE_INFOPLIST_FILE: YES
+        TEST_HOST: "$(BUILT_PRODUCTS_DIR)/SdwanApp.app/$(BUNDLE_EXECUTABLE_FOLDER_PATH)/SdwanApp"
+        BUNDLE_LOADER: "$(TEST_HOST)"
+
+schemes:
+  SdwanApp:
+    build:
+      targets:
+        SdwanApp: all
+        SdwanTests: [test]
+    test:
+      targets:
+        - SdwanTests
