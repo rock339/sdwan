@@ -11,13 +11,24 @@
 | `-admin-listen` | `127.0.0.1:8080` | 管理 REST 监听地址，空字符串关闭 |
 | `-storage` | `sdwan.db` | SQLite 数据库文件（单写契约） |
 | `-token-key` | `token.key` | 中继令牌签名私钥；不存在则生成，并把公钥写入 `token.key.pub` |
-| `-web-root` | `web` | Web 控制台静态目录；空字符串关闭 |
-| `-admin-token` | 空 | 管理 REST 与控制台访问令牌；非空时要求 `Authorization: Bearer <token>`（常量时间比较） |
+| `-web-root` | 空 | Web 控制台静态目录；空表示使用二进制内嵌资源 |
+| `-admin-token` | 空 | 兼容用服务令牌（具备管理员权限），常量时间比较 |
+| `-admin-user` | 空 | 首个管理员用户名；仅在库中没有任何账户时生效 |
+| `-admin-password` | 空 | 首个管理员密码；与 `-admin-user` 必须同时给出 |
 
 > 平台说明：`control` 依赖 SQLite 驱动，**不在 mips/mipsle 上构建**（build tag 排除）；
 > OpenWrt 上只部署 `agent`/`relay`。
 
 首次启动会自举网络 `ID=1`（`10.0.0.0/24`，`fd00::/64`），便于 demo 直接使用。
+
+### 首次初始化
+
+- 默认（推荐）：启动后打开 `http://<admin-listen>/`，控制台会引导创建管理员；
+  引导完成前旧版 REST（设备/ACL/DNS/区域）临时放行，完成后必须登录。
+- 自动化：`-admin-user` 与 `-admin-password` 同时给出时，若库中没有任何账户则直接创建管理员；
+  已存在账户时忽略这两个参数。
+- 忘记密码：停止进程后用 `sqlite3 sdwan.db "DELETE FROM users WHERE username='admin'"` 清空账户
+  （会级联删除该用户会话），再重启走初始化流程；审计记录保留。
 
 ```bash
 ./bin/control -listen 0.0.0.0:8443 -admin-listen 127.0.0.1:8080 \
@@ -48,8 +59,9 @@ curl 'http://127.0.0.1:8080/dns?net=1'
 ```
 
 返回：`PUT` 成功为 `204 No Content`；`GET` 返回 `[{"ID":1,"Name":"home","Hosts":[...]}]`。
-配置 `-admin-token` 后，所有管理接口（含静态页）都需要
-`Authorization: Bearer <token>`；未配置则不鉴权，仅建议内网使用。
+初始化完成后，旧版写接口与设备列表需要登录：会话令牌（`/api/v1/auth/login` 获取）或
+`-admin-token` 服务令牌，均通过 `Authorization: Bearer <token>` 传递；`/metrics` 与静态页始终公开。
+引导完成前旧接口临时放行，便于完成初始化。
 
 ```bash
 curl -H 'Authorization: Bearer s3cret' http://127.0.0.1:8080/devices?net=1
@@ -57,18 +69,24 @@ curl -H 'Authorization: Bearer s3cret' http://127.0.0.1:8080/devices?net=1
 
 ### Web 控制台
 
-`control` 在同一个管理端口上托管 `web/` 静态页（Vue 3 + 原生 JS + 手写 CSS，无构建步骤）：
+`control` 在同一个管理端口上托管控制台（Vue 3 本地 vendor + 原生 JS + 手写 CSS，无构建步骤，资源已内嵌进二进制）：
 
-- 概览：节点总数/在线数、中继区域、策略条目统计；
-- 设备：节点公钥前缀、虚拟地址、在线状态、当前路径类型（直连/对等中继/区域中继）、RTT、最近切换原因；
-- ACL / DNS：在线编辑并通过上述 REST 下发。
+- 登录/初始化：首次启动创建管理员；会话令牌存于浏览器 localStorage；
+- 概览：设备/在线/中继/账户/策略统计，可维护中继区域；
+- 设备：公钥前缀、虚拟地址、在线、路径类型、RTT、最近切换原因；
+- ACL / DNS：在线编辑并通过旧版 REST 下发；
+- 用户：分页/搜索/过滤，创建、启停、重置密码、吊销会话、删除（管理员）；
+- 设置：站点名称、是否开放注册、会话时长（管理员）；
+- 审计：登录/用户/设置等操作记录，分页与动作过滤（管理员）；
+- 账户：修改自己的密码、查看并吊销自己的会话。
 
-访问 `http://<admin-listen>/`。Vue 3 由 CDN 引入；离线环境请把 `vue.global.prod.js` 放到
-`web/` 并改 `index.html` 的脚本引用。界面遵循 `frontend-ui-spec` 的 `--ds-*` 变量与禁用项
+访问 `http://<admin-listen>/`。Vue 3 使用 `web/vendor/vue.global.prod.js` 本地文件并内嵌进
+二进制，无需 CDN。界面遵循 `frontend-ui-spec` 的 `--ds-*` 变量与禁用项
 （无玻璃拟态/装饰性渐变/3D）。
 
 路径遥测由 agent 每 5 秒上报（当前生效路径、RTT、最近切换原因），control 汇总后在
-`/devices` 与设备表中展示。控制台顶栏可填写并保存管理令牌（存于浏览器 localStorage）。
+`/devices` 与设备表中展示。API v1 的鉴权、错误码、分页与幂等约定见
+[api.md](api.md)。
 
 ## relay（区域中继）
 

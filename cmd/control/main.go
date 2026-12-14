@@ -1,6 +1,7 @@
 //go:build !mips && !mipsle && !mips64 && !mips64le
 
 // Package main 是控制面协调器（control）的入口。
+// 单二进制同时提供：控制通道（WebSocket）、管理 REST/API v1、内嵌 Web 控制台、SQLite 持久化。
 package main
 
 import (
@@ -14,15 +15,18 @@ import (
 	"net/http"
 	"os"
 	"os/signal"
+	"strings"
 	"syscall"
+	"time"
 
-	"sdwan/internal/version"
-
+	"sdwan/internal/auth"
 	"sdwan/internal/control"
 	"sdwan/internal/logging"
 	"sdwan/internal/store"
 	"sdwan/internal/store/sqlite"
 	"sdwan/internal/token"
+	"sdwan/internal/version"
+	"sdwan/web"
 )
 
 func main() {
@@ -53,7 +57,7 @@ func run(ctx context.Context, cfg Config) error {
 	}
 	defer func() { _ = st.Close() }()
 
-	// 首次启动自举一个默认网络（ID=1），便于 demo 与 CLI 直接可用。
+	// 首次启动自举一个默认网络（ID=1），便于开箱即用。
 	if _, err := st.Network(ctx, 1); err != nil {
 		if err := st.UpsertNetwork(ctx, store.Network{
 			ID: 1, Name: "default", DHCPv4: "10.0.0.0/24", DHCPv6: "fd00::/64",
@@ -61,6 +65,18 @@ func run(ctx context.Context, cfg Config) error {
 			return err
 		}
 		slog.Info("network bootstrapped", "net", 1)
+	}
+
+	// 账户体系：可选的非交互初始化（compose/自动化），否则等待控制台引导。
+	acct, _ := st.(store.Accounts)
+	if acct != nil {
+		if err := bootstrapAdmin(ctx, acct, cfg.AdminUser, cfg.AdminPassword); err != nil {
+			return err
+		}
+		if n, err := acct.CountUsers(ctx); err == nil && n == 0 {
+			slog.Warn("admin console not initialized: open it to create the first administrator",
+				"url", adminURL(cfg.AdminListen))
+		}
 	}
 
 	priv, err := loadSignerKey(cfg.TokenKey)
@@ -75,11 +91,19 @@ func run(ctx context.Context, cfg Config) error {
 
 	if cfg.AdminListen != "" {
 		if cfg.AdminToken != "" {
-			slog.Info("admin auth enabled")
+			slog.Info("legacy admin token enabled")
 		}
+		handler := control.NewAdminHandlerWithOptions(control.AdminOptions{
+			Store:        st,
+			Policy:       policy,
+			WebRoot:      cfg.WebRoot,
+			Static:       web.FS(),
+			LegacyToken:  cfg.AdminToken,
+			SecureLegacy: true,
+		})
 		go func() {
-			slog.Info("admin rest listening", "addr", cfg.AdminListen)
-			if err := http.ListenAndServe(cfg.AdminListen, control.NewAdminHandler(st, policy, cfg.WebRoot, cfg.AdminToken)); err != nil {
+			slog.Info("admin console listening", "addr", cfg.AdminListen, "url", adminURL(cfg.AdminListen))
+			if err := http.ListenAndServe(cfg.AdminListen, handler); err != nil && !errors.Is(err, http.ErrServerClosed) {
 				slog.Warn("admin rest stopped", "err", err)
 			}
 		}()
@@ -91,6 +115,55 @@ func run(ctx context.Context, cfg Config) error {
 	}
 	slog.Info("control listening", "addr", cfg.Listen)
 	return srv.Serve(ctx, ln)
+}
+
+// bootstrapAdmin 在没有账户且提供了用户名/密码时创建首个管理员。
+func bootstrapAdmin(ctx context.Context, acct store.Accounts, username, password string) error {
+	if username == "" && password == "" {
+		return nil
+	}
+	n, err := acct.CountUsers(ctx)
+	if err != nil {
+		return err
+	}
+	if n > 0 {
+		return nil
+	}
+	if err := auth.ValidateUsername(username); err != nil {
+		return fmt.Errorf("admin-user: %w", err)
+	}
+	if err := auth.ValidatePassword(password); err != nil {
+		return fmt.Errorf("admin-password: %w", err)
+	}
+	hash, err := auth.HashPassword(password)
+	if err != nil {
+		return err
+	}
+	now := time.Now().Unix()
+	if _, err := acct.CreateUser(ctx, store.User{
+		Username: username, PasswordHash: hash,
+		Role: store.RoleAdmin, Status: store.StatusActive,
+		CreatedAt: now, UpdatedAt: now,
+	}); err != nil {
+		return err
+	}
+	slog.Info("bootstrap admin created", "username", username)
+	return nil
+}
+
+// adminURL 把监听地址转成浏览器可访问的地址（0.0.0.0 替换为 127.0.0.1）。
+func adminURL(listen string) string {
+	if listen == "" {
+		return ""
+	}
+	host, port, err := net.SplitHostPort(listen)
+	if err != nil {
+		return "http://" + listen
+	}
+	if host == "" || host == "0.0.0.0" || host == "::" {
+		host = "127.0.0.1"
+	}
+	return "http://" + net.JoinHostPort(strings.Trim(host, "[]"), port) + "/"
 }
 
 // loadSignerKey 读取或生成 Ed25519 令牌签名密钥，并把公钥写到 <path>.pub。

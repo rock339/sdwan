@@ -64,6 +64,64 @@ CREATE TABLE IF NOT EXISTS relay_regions (
 	hosts TEXT NOT NULL DEFAULT ''
 );
 `,
+	// v4：控制台账户体系（用户/会话/审计/设置/幂等）。
+	`
+CREATE TABLE IF NOT EXISTS users (
+	id            INTEGER PRIMARY KEY AUTOINCREMENT,
+	username      TEXT    NOT NULL UNIQUE COLLATE NOCASE,
+	password_hash TEXT    NOT NULL,
+	role          TEXT    NOT NULL DEFAULT 'user',
+	status        TEXT    NOT NULL DEFAULT 'active',
+	created_at    INTEGER NOT NULL DEFAULT 0,
+	updated_at    INTEGER NOT NULL DEFAULT 0,
+	last_login_at INTEGER NOT NULL DEFAULT 0
+);
+
+CREATE TABLE IF NOT EXISTS sessions (
+	id           TEXT    PRIMARY KEY,
+	user_id      INTEGER NOT NULL,
+	token_hash   BLOB    NOT NULL UNIQUE,
+	created_at   INTEGER NOT NULL,
+	expires_at   INTEGER NOT NULL,
+	last_seen_at INTEGER NOT NULL,
+	user_agent   TEXT    NOT NULL DEFAULT '',
+	ip           TEXT    NOT NULL DEFAULT ''
+);
+
+CREATE INDEX IF NOT EXISTS idx_sessions_user ON sessions (user_id);
+CREATE INDEX IF NOT EXISTS idx_sessions_expires ON sessions (expires_at);
+
+CREATE TABLE IF NOT EXISTS audit_log (
+	id       INTEGER PRIMARY KEY AUTOINCREMENT,
+	at       INTEGER NOT NULL,
+	user_id  INTEGER NOT NULL DEFAULT 0,
+	username TEXT    NOT NULL DEFAULT '',
+	action   TEXT    NOT NULL,
+	target   TEXT    NOT NULL DEFAULT '',
+	detail   TEXT    NOT NULL DEFAULT '',
+	ip       TEXT    NOT NULL DEFAULT '',
+	result   TEXT    NOT NULL DEFAULT 'ok'
+);
+
+CREATE INDEX IF NOT EXISTS idx_audit_at ON audit_log (at DESC);
+CREATE INDEX IF NOT EXISTS idx_audit_action ON audit_log (action);
+
+CREATE TABLE IF NOT EXISTS settings (
+	key   TEXT PRIMARY KEY,
+	value TEXT NOT NULL DEFAULT ''
+);
+
+CREATE TABLE IF NOT EXISTS idempotency (
+	user_id    INTEGER NOT NULL,
+	key        TEXT    NOT NULL,
+	method     TEXT    NOT NULL,
+	path       TEXT    NOT NULL,
+	status     INTEGER NOT NULL,
+	body       BLOB    NOT NULL DEFAULT x'',
+	created_at INTEGER NOT NULL,
+	PRIMARY KEY (user_id, key)
+);
+`,
 }
 
 type sqliteStore struct {

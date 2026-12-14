@@ -12,6 +12,32 @@ candy / cacao 的隧道由共享口令派生密钥、中继明文转发、无握
 按公钥转发密文。目标是先打通“单 peer 直连 → 中继兜底 → 三路径选路”的主干，再逐步补齐
 ACL、DNS、五端客户端与 OpenWrt。
 
+## 快速开始（单机，单二进制）
+
+```bash
+# 1. 构建并启动（默认 127.0.0.1:8080 控制台 / 8443 控制通道，数据写入 ./data）
+./scripts/quickstart.sh
+
+# 2. 浏览器打开 http://127.0.0.1:8080/ ，首次进入会引导创建管理员
+#    也可以用环境变量非交互初始化（CI/自动化）：
+SDWAN_ADMIN_PASSWORD='change-me-now' ./scripts/quickstart.sh
+
+# 3. 添加节点（需要 root 与 /dev/net/tun）：
+sudo ./bin/agent -control ws://127.0.0.1:8443 -network 1 -tun sdwan0
+```
+
+`control` 是单二进制：SQLite、Web 控制台（Vue 3 已内嵌）与 API 都在同一个进程里，
+不依赖外部静态目录或 CDN。默认只监听回环地址；对外提供服务时请置于 TLS 反代之后，
+并修改默认管理员密码。
+
+Docker（含 relay 与两个 agent 的完整 demo）：
+
+```bash
+cd deploy/docker && ./demo.sh
+# 控制台：http://127.0.0.1:8080/  管理员：admin / sdwan-demo-pass（可用
+# SDWAN_ADMIN_USER / SDWAN_ADMIN_PASSWORD 覆盖，生产务必修改）
+```
+
 ## 特性
 
 - **自研隧道**：24B 外层头 + 16B AEAD 标签、Noise IK 1-RTT、AAD 绑定目的公钥、2048 位重放窗口、
@@ -74,7 +100,7 @@ internal/token/              Ed25519 中继令牌
 internal/platform/           TUN/路由/地址（平台实现 + 桩）
 internal/agent/              装配层与数据流
 internal/{metrics,logging}/  最小指标与结构化日志
-web/                         Vue3 控制台（无构建步骤）
+web/                         Vue3 控制台（内嵌进二进制，含 vendor）
 clients/openwrt/             package Makefile、procd、UCI、nft、dnsmasq
 clients/android/             Kotlin + Compose + VpnService 客户端
 clients/ios/                 SwiftUI + NEPacketTunnelProvider 客户端
@@ -103,7 +129,7 @@ make check                      # 格式/vet/依赖方向/代码预算/单测
 
 | 二进制 | 关键参数 |
 | --- | --- |
-| `control` | `-listen`(8443) `-admin-listen`(8080) `-storage` `-token-key` `-admin-token` `-web-root` `-log-level` |
+| `control` | `-listen`(8443) `-admin-listen`(8080) `-storage` `-token-key` `-admin-user/-admin-password`(首次引导) `-admin-token`(兼容) `-web-root`(默认内嵌) `-log-level` |
 | `relay` | `-listen`(9443) `-region` `-token-pub` `-tls-cert/-tls-key` `-log-level` |
 | `agent` | `-listen`(41641) `-control` `-network` `-tun` `-mtu`(1240) `-relay-region` `-machine-key` `-node-key` `-dns-hosts` `-metrics-listen` `-log-level` |
 
@@ -111,9 +137,16 @@ make check                      # 格式/vet/依赖方向/代码预算/单测
 
 ## 控制台
 
-`control` 在管理端口托管 `web/`（Vue 3 + 原生 JS + 手写 CSS，无构建步骤）：概览（节点/在线/中继/
-路径分布）、设备（公钥前缀、虚拟地址、在线、路径类型、RTT、切换原因）、ACL 与 DNS 在线编辑。
+`control` 在管理端口托管内嵌控制台（Vue 3 本地 vendor + 原生 JS + 手写 CSS，无构建步骤）：
+
+- 首次启动引导创建管理员；登录后按角色展示页签；
+- 概览（设备/在线/中继/账户/策略统计，可维护中继区域）、设备（路径类型、RTT、切换原因）、
+  ACL 与 DNS 在线编辑；
+- 用户管理（创建、启停、重置密码、吊销会话、删除）、系统设置（站点名/注册开关/会话时长）、
+  操作审计（分页 + 动作过滤）、我的账户（改密 + 会话列表/吊销）。
+
 界面遵循 `frontend-ui-spec` 的 `--ds-*` 设计变量，禁用玻璃拟态、装饰性渐变与 3D。
+API 说明见 [docs/api.md](docs/api.md)。
 
 ## OpenWrt
 
@@ -198,8 +231,9 @@ compose 自举网络与区域，起 control + relay + agent-a/agent-b（`NET_ADM
 
 - **实现**：需求拆解、包结构、协议实现、测试、文档与脚本均由 AI 生成；每次改动都经过
   `go build`/`go vet`/`go test`/`gofmt`/`golangci-lint`/依赖规则/代码预算/交叉编译的门禁检查。
-- **测试与检查**：当前 12 个包、149 条测试通过；密码学基准约 450 MB/s、端到端约 165 MB/s；
-  代码预算 6777/6850 行；CI 覆盖构建、测试、lint、预算、交叉编译（含 openwrt mips/mipsle）、
+- **测试与检查**：当前 14 个测试包、164 条 Go 测试与 23 条 Web 测试通过；
+  密码学基准约 450 MB/s、端到端约 165 MB/s；代码预算 9156/9700 行；
+  CI 覆盖构建、测试、lint、预算、交叉编译（含 openwrt mips/mipsle）、
   shell/YAML 静态校验与 release 产物上传。
 - **需人工复核**：密码学组合与 Noise 用法、重密钥/重放边界的属性测试、ACL 语义与默认拒绝策略、
   生产级 TLS/认证部署、OpenWrt/Docker/移动端真机行为。上述项中，凡本环境无法验证的均在
@@ -211,6 +245,7 @@ compose 自举网络与区域，起 control + relay + agent-a/agent-b（`NET_ADM
 | 文档 | 内容 |
 | --- | --- |
 | [docs/cli.md](docs/cli.md) | 三个二进制的参数、REST 示例、控制台与版本 |
+| [docs/api.md](docs/api.md) | 控制台 API v1：鉴权、错误码、分页、幂等与端点 |
 | [docs/runbook.md](docs/runbook.md) | 真机验证步骤、预期输出、排错清单 |
 | [docs/delivery.md](docs/delivery.md) | 能力清单、已验证/未验证项与原因、部署形态、下一步 |
 | [docs/performance-budget.md](docs/performance-budget.md) | 性能与代码量预算、基准方法、优化记录 |
@@ -223,5 +258,5 @@ compose 自举网络与区域，起 control + relay + agent-a/agent-b（`NET_ADM
   Android 完成编译与 JVM 单测，iOS 未编译（无 Xcode），真机网络矩阵均未验证。
 - 控制面单实例 SQLite；多副本需 PostgreSQL 与成员表列表能力（未实现）。
 - DNS 目前只提供 hosts 交接，未内置 UDP 53 服务；ACL 仅按节点虚拟网段/协议/端口匹配。
-- 路径遥测为 5s 尽力上报，仅当前生效路径；管理 REST 为单一共享令牌。
+- 路径遥测为 5s 尽力上报，仅当前生效路径；控制面为单实例 SQLite，账户会话与审计也存于同一库。
 - Docker compose、TUN/netns 链路、OpenWrt ipk 与 TLS 中继握手未在本环境验证，原因见交付清单。

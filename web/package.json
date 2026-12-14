@@ -1,0 +1,16 @@
+{
+  "name": "sdwan-web",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "description": "sdwan 控制台前端（Vue 3 全局构建，无打包步骤）测试",
+  "scripts": {
+    "test": "vitest run"
+  },
+  "devDependencies": {
+    "@vue/test-utils": "^2.4.6",
+    "jsdom": "^25.0.1",
+    "vitest": "^2.1.8",
+    "vue": "^3.5.13"
+  }
+}

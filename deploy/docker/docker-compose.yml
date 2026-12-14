@@ -1,5 +1,6 @@
 # 一键两节点 demo：control + relay + agent-a + agent-b。
 # 依赖：Docker 20.10+；宿主需存在 /dev/net/tun 且允许容器 NET_ADMIN。
+# 控制台：http://127.0.0.1:8080/（默认管理员 admin / sdwan-demo-pass，生产务必改掉）。
 name: sdwan-demo
 
 x-agent-common: &agent-common
@@ -23,6 +24,8 @@ services:
       - -listen=0.0.0.0:8443
       - -admin-listen=0.0.0.0:8080
       - -admin-token=demo-token
+      - -admin-user=${SDWAN_ADMIN_USER:-admin}
+      - -admin-password=${SDWAN_ADMIN_PASSWORD:-sdwan-demo-pass}
       - -storage=/data/sdwan.db
       - -token-key=/data/token.key
       - -web-root=/usr/local/share/sdwan/web

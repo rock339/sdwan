@@ -5,6 +5,7 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"fmt"
+	"io/fs"
 	"net/http"
 	"strconv"
 	"strings"
@@ -14,9 +15,125 @@ import (
 	"sdwan/internal/store"
 )
 
-// NewAdminHandler 暴露最小管理接口：中继区域表的读写（demo 与运维使用）。
-// 生产部署应置于内网/TLS 之后并加认证。
+// AdminOptions 是管理面（REST + 控制台）的装配参数。
+type AdminOptions struct {
+	Store  store.Store
+	Policy *PolicyStore
+	// WebRoot 非空时优先使用磁盘目录（开发态）；否则回退到 Static 嵌入式资源。
+	WebRoot string
+	// Static 是编译进二进制的 Web 资源（见 web/embed.go）。
+	Static fs.FS
+	// LegacyToken 兼容旧部署的服务令牌（同时具备管理员权限）。
+	LegacyToken string
+	// SecureLegacy 为 true 时，旧版 REST 在系统初始化后要求登录；
+	// 为 false 时保持历史行为（空令牌即放行），仅用于兼容既有调用方。
+	SecureLegacy bool
+}
+
+// NewAdminHandler 保持历史签名：不强制登录、不挂载 API v1。
+// 新部署请使用 NewAdminHandlerWithOptions 并打开 SecureLegacy。
 func NewAdminHandler(st store.Store, policy *PolicyStore, webRoot, token string) http.Handler {
+	return NewAdminHandlerWithOptions(AdminOptions{
+		Store:       st,
+		Policy:      policy,
+		WebRoot:     webRoot,
+		LegacyToken: token,
+	})
+}
+
+// NewAdminHandlerWithOptions 组装管理面：API v1 + 旧版 REST + Web 控制台。
+func NewAdminHandlerWithOptions(o AdminOptions) http.Handler {
+	if o.Policy == nil {
+		o.Policy = NewPolicyStore()
+	}
+	legacy := newLegacyMux(o)
+
+	root := http.NewServeMux()
+	acct, _ := o.Store.(store.Accounts)
+	var apiHandler *api
+	if acct != nil {
+		apiHandler = newAPI(acct, o.Store, o.Policy, o.LegacyToken)
+		// 更长的路径优先匹配，因此 /api/v1/* 不会落到控制台静态资源。
+		root.Handle("/api/v1/", apiHandler.routes())
+	}
+	root.Handle("/", legacyGate(legacy, apiHandler, o))
+	return root
+}
+
+// legacyGate 保护旧版 REST：
+//   - SecureLegacy=false：沿用历史行为（仅当令牌非空时校验 4 个路径）；
+//   - SecureLegacy=true：初始化完成后必须带会话令牌或服务令牌。
+func legacyGate(next http.Handler, a *api, o AdminOptions) http.Handler {
+	if !o.SecureLegacy {
+		if o.LegacyToken == "" {
+			return next
+		}
+		return tokenOnly(next, o.LegacyToken)
+	}
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if !protectedLegacyPath(r.URL.Path) {
+			next.ServeHTTP(w, r)
+			return
+		}
+		if o.LegacyToken != "" {
+			got := strings.TrimPrefix(r.Header.Get("Authorization"), "Bearer ")
+			if subtle.ConstantTimeCompare([]byte(got), []byte(o.LegacyToken)) == 1 {
+				next.ServeHTTP(w, r)
+				return
+			}
+		}
+		if a == nil {
+			if o.LegacyToken == "" {
+				next.ServeHTTP(w, r)
+				return
+			}
+			http.Error(w, "unauthorized", http.StatusUnauthorized)
+			return
+		}
+		// 首次初始化前放行，供控制台完成引导（此时还没有任何账户）。
+		if n, err := a.acct.CountUsers(r.Context()); err == nil && n == 0 {
+			next.ServeHTTP(w, r)
+			return
+		}
+		info, err := a.authenticate(r)
+		if err != nil {
+			a.writeError(w, r, http.StatusUnauthorized, "unauthorized", "未登录或会话已失效")
+			return
+		}
+		// 旧版写接口（ACL/DNS/区域）在初始化后仅管理员可调用。
+		if r.Method != http.MethodGet && info.User.Role != store.RoleAdmin {
+			a.writeError(w, r, http.StatusForbidden, "forbidden", "需要管理员权限")
+			return
+		}
+		next.ServeHTTP(w, r)
+	})
+}
+
+func protectedLegacyPath(p string) bool {
+	switch p {
+	case "/devices", "/acl", "/dns", "/relay-regions":
+		return true
+	}
+	return false
+}
+
+// tokenOnly 是历史行为：只校验 4 个 API 路径的 Bearer 令牌。
+func tokenOnly(next http.Handler, token string) http.Handler {
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if protectedLegacyPath(r.URL.Path) {
+			got := strings.TrimPrefix(r.Header.Get("Authorization"), "Bearer ")
+			if subtle.ConstantTimeCompare([]byte(got), []byte(token)) != 1 {
+				http.Error(w, "unauthorized", http.StatusUnauthorized)
+				return
+			}
+		}
+		next.ServeHTTP(w, r)
+	})
+}
+
+// newLegacyMux 构建旧版 REST 与静态资源。
+func newLegacyMux(o AdminOptions) *http.ServeMux {
+	st, policy := o.Store, o.Policy
 	mux := http.NewServeMux()
 
 	// 设备列表：控制台设备页使用。
@@ -170,25 +287,13 @@ func NewAdminHandler(st store.Store, policy *PolicyStore, webRoot, token string)
 		metrics.Write(w, samples)
 	})
 
-	// 静态托管控制台；webRoot 为空时关闭。
-	if webRoot != "" {
-		mux.Handle("/", http.FileServer(http.Dir(webRoot)))
+	// 静态托管控制台：磁盘目录优先，其次嵌入式资源。
+	if o.WebRoot != "" {
+		mux.Handle("/", http.FileServer(http.Dir(o.WebRoot)))
+	} else if o.Static != nil {
+		mux.Handle("/", http.FileServerFS(o.Static))
 	}
-	if token == "" {
-		return mux
-	}
-	// 只保护 API；静态资源放行，保证控制台可加载后再填令牌。
-	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		switch r.URL.Path {
-		case "/devices", "/acl", "/dns", "/relay-regions":
-			got := strings.TrimPrefix(r.Header.Get("Authorization"), "Bearer ")
-			if subtle.ConstantTimeCompare([]byte(got), []byte(token)) != 1 {
-				http.Error(w, "unauthorized", http.StatusUnauthorized)
-				return
-			}
-		}
-		mux.ServeHTTP(w, r)
-	})
+	return mux
 }
 
 // netQuery 从 ?net= 读取网络 ID，默认 1。

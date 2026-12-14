@@ -32,14 +32,15 @@
 
 | 包 | 预算 | 当前 |
 | --- | --- | --- |
-| `internal/tunnel` | 1200 | 1081 |
-| `internal/control` | 1650 | 1616 |
-| `internal/path` | 700 | 650 |
-| `internal/agent` | 1350 | 1279 |
-| `internal/store`（含 `sqlite` 子包） | 400 | 368 |
+| `internal/tunnel` | 1200 | 1086 |
+| `internal/control` | 2700 | 2579 |
+| `internal/path` | 700 | 636 |
+| `internal/agent` | 1350 | 1286 |
+| `internal/store`（含 `sqlite` 子包） | 900 | 859 |
 | `internal/platform` | 500 | 379 |
-| `internal/netmap` | 260 | 193 |
+| `internal/netmap` | 260 | 203 |
 | `internal/token` | 120 | 83 |
+| `internal/auth`（控制台账户） | 180 | 122 |
 | `internal/relay` | 520 | 446 |
 | `internal/proto` | 80 | 75 |
 | `internal/acl` | 160 | 126 |
@@ -47,10 +48,16 @@
 | `internal/compat` | 40 | 10 |
 | `internal/control/policy` | 40 | 3 |
 | `cmd/agent` | 170 | 155 |
-| `cmd/control` | 145 | 131 |
+| `cmd/control` | 220 | 205 |
 | `cmd/relay` | 90 | 88 |
 | `clients/bridge`（移动端桥接） | 780 | 722 |
-| **合计** | **7630** | **7506** |
+| **合计** | **9700** | **9156** |
+
+本轮（完整性补齐：账户体系 + 管理后台）新增 `internal/auth`（密码/令牌原语 121 行）、
+SQLite 账户表与查询（约 490 行，计入 `internal/store`）、API v1 与鉴权/错误码/分页/幂等
+（约 950 行，计入 `internal/control`）、启动引导与内嵌资源（`cmd/control` +74 行）；
+按同样口径上调 `internal/control`（1650→2700）、`internal/store`（400→900）、
+`cmd/control`（145→220），新增 `internal/auth`（180），合计 7630→**9700**。
 
 移动端桥接层（`clients/bridge`）单独计入预算：它只做系统 TUN（Android fd / iOS
 packetFlow）、socket protect、netmap 预取与状态回传，协议/握手/选路全部复用
