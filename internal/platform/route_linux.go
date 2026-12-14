@@ -55,6 +55,8 @@ func routeArgs(action string, r Route) []string {
 	args := []string{"route", action, r.Dst.String()}
 	if r.Via.IsValid() {
 		args = append(args, "via", r.Via.String())
+	} else if r.Iface != "" {
+		args = append(args, "dev", r.Iface)
 	}
 	if r.Table > 0 {
 		args = append(args, "table", strconv.Itoa(r.Table))

@@ -30,11 +30,19 @@ type TunProvider interface {
 }
 
 // Route 是一条待写入系统路由表的条目。
+// Iface 非空且未指定 Via 时走 `ip route add <dst> dev <iface>`。
 type Route struct {
 	Dst    netip.Prefix
 	Via    netip.Addr
+	Iface  string
 	Table  int
 	Metric int
+}
+
+// AddrManager 是 TUN 地址热更新的可选能力（netmap Self.Addrs 变更时使用）。
+type AddrManager interface {
+	// SetAddrs 把接口地址调整成给定集合；失败时尽力回滚到调用前状态。
+	SetAddrs(ctx context.Context, iface string, addrs []netip.Prefix) error
 }
 
 // RouteManager 接管系统路由。

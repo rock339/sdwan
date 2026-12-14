@@ -3,6 +3,7 @@ package agent
 import (
 	"context"
 	"net/netip"
+	"time"
 
 	"sdwan/internal/netmap"
 	"sdwan/internal/path"
@@ -12,6 +13,7 @@ import (
 // controlLoop 运行控制面客户端并把 netmap 应用到对端表与选路层。
 func (a *agentImpl) controlLoop(ctx context.Context) error {
 	go func() { _ = a.ctl.Run(ctx) }()
+	go a.watchTokens(ctx)
 
 	for {
 		select {
@@ -65,25 +67,53 @@ func (a *agentImpl) applyNetmap(ctx context.Context, m netmap.Map) {
 		_ = a.paths.RemovePeer(key)
 	}
 
-	// 区域中继：按 netmap 的 Regions 解析归属节点。
-	a.ensureRelay(ctx, relayKey{kind: path.KindRegionRelay}, a.homeRelayAddr(m))
+	// 区域中继：按 netmap 的 Regions 候选做 RTT 选优与故障切换。
+	a.ensureRelay(ctx, relayKey{kind: path.KindRegionRelay}, a.homeRelayAddrs(m))
 
 	// 对等中继：仅对广告了中继端点的成员建立连接。
 	for _, p := range m.Peers {
-		if addr, ok := relayEndpoint(p); ok {
-			a.ensureRelay(ctx, relayKey{kind: path.KindPeerRelay, peer: p.Key}, addr)
+		if addrs := relayAddrs(p); len(addrs) > 0 {
+			a.ensureRelay(ctx, relayKey{kind: path.KindPeerRelay, peer: p.Key}, addrs)
 		}
 	}
 
-	// 令牌轮换后重建所有中继连接。
-	a.mu.RLock()
-	links := make(map[relayKey]*relayLink, len(a.links))
-	for k, l := range a.links {
-		links[k] = l
-	}
-	a.mu.RUnlock()
-	for k, l := range links {
-		a.ensureRelay(ctx, k, l.addr)
+	// 地址与路由随 netmap 热更新（失败由平台层回滚，保留旧状态）。
+	a.reconcileSelf(ctx, m)
+}
+
+// watchTokens 轮询令牌变化；轮换后重建中继连接。
+func (a *agentImpl) watchTokens(ctx context.Context) {
+	ticker := time.NewTicker(5 * time.Second)
+	defer ticker.Stop()
+
+	for {
+		select {
+		case <-ctx.Done():
+			return
+		case <-ticker.C:
+			if len(a.relayToken()) == 0 {
+				continue
+			}
+			type item struct {
+				key   relayKey
+				addrs []string
+			}
+			var items []item
+
+			a.mu.RLock()
+			for key, pool := range a.pools {
+				addrs := make([]string, 0, len(pool.links))
+				for addr := range pool.links {
+					addrs = append(addrs, addr)
+				}
+				items = append(items, item{key: key, addrs: addrs})
+			}
+			a.mu.RUnlock()
+
+			for _, it := range items {
+				a.ensureRelay(ctx, it.key, it.addrs)
+			}
+		}
 	}
 }
 
@@ -104,10 +134,10 @@ func (a *agentImpl) syncPaths(ctx context.Context) error {
 	return nil
 }
 
-// homeRelayAddr 从 netmap.Regions 解析归属中继地址，退回静态配置。
-func (a *agentImpl) homeRelayAddr(m netmap.Map) string {
+// homeRelayAddrs 返回归属区域的全部中继候选：优先静态地址，否则取 netmap。
+func (a *agentImpl) homeRelayAddrs(m netmap.Map) []string {
 	if a.cfg.Relay != nil && a.cfg.Relay.Addr != "" {
-		return a.cfg.Relay.Addr
+		return []string{a.cfg.Relay.Addr}
 	}
 	region := uint32(0)
 	if a.cfg.Relay != nil {
@@ -118,20 +148,21 @@ func (a *agentImpl) homeRelayAddr(m netmap.Map) string {
 			continue
 		}
 		if len(r.Hosts) > 0 {
-			return r.Hosts[0]
+			return append([]string(nil), r.Hosts...)
 		}
 	}
-	return ""
+	return nil
 }
 
-// relayEndpoint 返回成员广告的对等中继地址。
-func relayEndpoint(p proto.Peer) (string, bool) {
+// relayAddrs 返回成员广告的全部对等中继地址。
+func relayAddrs(p proto.Peer) []string {
+	var addrs []string
 	for _, ep := range p.Endpoints {
 		if ep.Kind == proto.EndpointRelay && ep.Addr.IsValid() {
-			return netip.AddrPortFrom(ep.Addr, ep.Port).String(), true
+			addrs = append(addrs, netip.AddrPortFrom(ep.Addr, ep.Port).String())
 		}
 	}
-	return "", false
+	return addrs
 }
 
 func (a *agentImpl) peerByIP(addr netip.Addr) (proto.NodeKey, bool) {

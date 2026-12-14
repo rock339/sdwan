@@ -107,11 +107,17 @@ type agentImpl struct {
 	ctl      control.Client
 	tokenSrc control.TokenSource
 
+	addrMgr    platform.AddrManager
+	routes     platform.RouteManager
+	iface      string
+	lastAddrs  []netip.Prefix
+	lastRoutes []platform.Route
+
 	mu    sync.RWMutex
 	tun   platform.TunDevice
 	peers map[proto.NodeKey]*peerRoute
 	byIP  map[netip.Addr]proto.NodeKey
-	links map[relayKey]*relayLink
+	pools map[relayKey]*relayPool
 	// version 记录最近一次 netmap 版本，供 Status 使用。
 	version uint64
 
@@ -175,7 +181,13 @@ func New(cfg Config, deps Deps) (Agent, error) {
 		ctl:   deps.Control,
 		peers: make(map[proto.NodeKey]*peerRoute),
 		byIP:  make(map[netip.Addr]proto.NodeKey),
-		links: make(map[relayKey]*relayLink),
+		pools: make(map[relayKey]*relayPool),
+	}
+	if deps.Routes != nil {
+		a.routes = deps.Routes
+		if am, ok := deps.Routes.(platform.AddrManager); ok {
+			a.addrMgr = am
+		}
 	}
 	if ts, ok := deps.Control.(control.TokenSource); ok {
 		a.tokenSrc = ts
@@ -234,6 +246,12 @@ func (a *agentImpl) Run(ctx context.Context) error {
 
 	a.mu.Lock()
 	a.tun = tun
+	if named, ok := tun.(interface{ Name() string }); ok {
+		a.iface = named.Name()
+	}
+	if a.iface == "" {
+		a.iface = a.cfg.Name
+	}
 	a.mu.Unlock()
 
 	defer func() { _ = a.Close() }()
@@ -302,11 +320,13 @@ func (a *agentImpl) Close() error {
 		a.mu.Lock()
 		a.closed = true
 		tun := a.tun
-		links := make([]*relayLink, 0, len(a.links))
-		for _, link := range a.links {
-			links = append(links, link)
+		links := make([]*relayLink, 0, len(a.pools))
+		for _, pool := range a.pools {
+			for _, link := range pool.links {
+				links = append(links, link)
+			}
 		}
-		a.links = make(map[relayKey]*relayLink)
+		a.pools = make(map[relayKey]*relayPool)
 		a.mu.Unlock()
 
 		if tun != nil {

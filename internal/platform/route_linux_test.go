@@ -151,3 +151,51 @@ func TestApplyMSSClampIdempotent(t *testing.T) {
 		}
 	}
 }
+
+func TestSetAddrsAddsAndDeletes(t *testing.T) {
+	calls := stubCommands(t, map[string][]byte{
+		"ip": []byte("2: sdwan0    inet 10.0.0.1/32 scope global sdwan0\n"),
+	}, nil)
+
+	err := NewAddrManager().SetAddrs(context.Background(), "sdwan0",
+		[]netip.Prefix{netip.MustParsePrefix("10.0.0.1/32"), netip.MustParsePrefix("fd00::1/128")})
+	if err != nil {
+		t.Fatalf("SetAddrs: %v", err)
+	}
+
+	var ops []string
+	for _, c := range *calls {
+		if len(c.args) > 1 && (c.args[0] == "addr") {
+			ops = append(ops, strings.Join(c.args, " "))
+		}
+	}
+	want := []string{
+		"addr add fd00::1/128 dev sdwan0",
+	}
+	if len(ops) != len(want) || ops[0] != want[0] {
+		t.Fatalf("地址操作 = %v, want %v", ops, want)
+	}
+}
+
+func TestSetAddrsRollsBackOnFailure(t *testing.T) {
+	calls := stubCommands(t, map[string][]byte{
+		"ip": []byte("2: sdwan0    inet 10.0.0.9/32 scope global sdwan0\n"),
+	}, []string{"addr del"})
+
+	err := NewAddrManager().SetAddrs(context.Background(), "sdwan0",
+		[]netip.Prefix{netip.MustParsePrefix("10.0.0.1/32")})
+	if err == nil {
+		t.Fatal("删除失败应返回错误")
+	}
+
+	// 回滚：新增的 10.0.0.1 应被删掉。
+	found := false
+	for _, c := range *calls {
+		if len(c.args) >= 3 && c.args[0] == "addr" && c.args[1] == "del" && c.args[2] == "10.0.0.1/32" {
+			found = true
+		}
+	}
+	if !found {
+		t.Fatalf("未执行回滚: %+v", *calls)
+	}
+}

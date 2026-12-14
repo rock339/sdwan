@@ -33,9 +33,9 @@
 | `internal/tunnel` | 1200 | 1081 |
 | `internal/control` | 1450 | 1306 |
 | `internal/path` | 700 | 650 |
-| `internal/agent` | 1000 | 884 |
+| `internal/agent` | 1200 | 1073 |
 | `internal/store`（含 `sqlite` 子包） | 400 | 307 |
-| `internal/platform` | 420 | 351 |
+| `internal/platform` | 500 | 423 |
 | `internal/netmap` | 260 | 193 |
 | `internal/token` | 120 | 83 |
 | `internal/relay` | 520 | 459 |
@@ -45,9 +45,13 @@
 | `internal/compat` | 40 | 10 |
 | `internal/control/policy` | 40 | 3 |
 | `cmd/*`（各） | 60 | 20–25 |
-| **合计** | **6000** | **5501** |
+| **合计** | **6400** | **5762** |
 
-本轮（control 接入 agent）上调 `agent`（640→1000）与合计（5600→6000）：
+本轮（地址/路由热应用 + 中继 RTT 选优与故障切换）上调 `agent`（1000→1200）、`platform`（420→500）
+与合计（6000→6400）：新增 platform 的地址增删与回滚（+72 行）、agent 的 netmap 自配置协调器（+110 行）、
+中继候选池与 RTT 选优/故障切换（+80 行）。
+
+上一轮（control 接入 agent）上调 `agent`（640→1000）与合计（5600→6000）：
 新增 netmap 驱动的多对端表、虚拟 IP 路由、区域/对等中继链路管理（含令牌轮换重建），
 共 +320 行；control 侧净增 87 行（relay 区域下发、令牌轮换、对等中继广告），仍在 1450 内。
 
