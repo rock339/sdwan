@@ -44,6 +44,7 @@ type pathKey struct {
 type pathState struct {
 	path Path
 
+	observed   []proto.Endpoint
 	history    []bool
 	consecOK   int
 	consecFail int
@@ -100,14 +101,34 @@ func (m *manager) UpdatePeer(_ context.Context, p proto.Peer) error {
 		if !ep.Addr.IsValid() || ep.Port == 0 {
 			continue
 		}
-		k := pathKey{kind: KindDirect, addr: ep.Addr, port: ep.Port}
+		kind := KindDirect
+		if ep.Kind == proto.EndpointRelay {
+			kind = KindPeerRelay
+		}
+		k := pathKey{kind: kind, addr: ep.Addr, port: ep.Port}
 		want[k] = struct{}{}
 		if _, ok := ps.paths[k]; !ok {
 			ps.paths[k] = &pathState{path: Path{
 				Peer:     p.Key,
-				Kind:     KindDirect,
+				Kind:     kind,
 				State:    StateIdle,
 				Endpoint: ep,
+			}}
+		}
+	}
+
+	// 归属中继没有具体 UDP 地址，用 HomeScope 标记，等待中继健康上报驱动状态。
+	if p.RelayRegion != 0 {
+		k := pathKey{kind: KindRegionRelay}
+		if _, ok := ps.paths[k]; !ok {
+			ps.paths[k] = &pathState{path: Path{
+				Peer:  p.Key,
+				Kind:  KindRegionRelay,
+				State: StateIdle,
+				Endpoint: proto.Endpoint{
+					Kind:  proto.EndpointRelay,
+					Scope: HomeScope,
+				},
 			}}
 		}
 	}
@@ -194,7 +215,8 @@ func (m *manager) schedule(ctx context.Context) {
 	m.mu.Lock()
 	for peer, ps := range m.peers {
 		for _, st := range ps.paths {
-			if st.probing || now.Before(st.nextProbe) {
+			// 中继路径由中继连接健康上报驱动，不走 UDP 探测。
+			if st.path.Kind != KindDirect || st.probing || now.Before(st.nextProbe) {
 				continue
 			}
 			st.probing = true
@@ -232,6 +254,13 @@ func (m *manager) applyResult(peer proto.NodeKey, st *pathState, res Result, err
 		st.consecOK++
 		st.consecFail = 0
 		st.path.RTT = ewma(st.path.RTT, res.RTT)
+		if res.Observed.Addr.IsValid() {
+			st.observed = append(st.observed, res.Observed)
+			if len(st.observed) > 8 {
+				st.observed = st.observed[len(st.observed)-8:]
+			}
+			st.path.Endpoint.Class = ClassifyNAT(st.path.Endpoint.Family, st.observed)
+		}
 	} else {
 		st.consecFail++
 		st.consecOK = 0
@@ -346,6 +375,53 @@ func (m *manager) activateLocked(ps *peerState, next *pathState, reason string, 
 	default:
 		// 慢消费者丢弃事件，避免阻塞选路。
 	}
+}
+
+// RelayReporter 是中继健康上报的可选能力：
+// 中继路径不由 UDP 探测驱动，由中继连接状态直接推进状态机。
+type RelayReporter interface {
+	SetRelayHealth(peer proto.NodeKey, kind Kind, ok bool, rtt time.Duration)
+}
+
+// SetRelayHealth 由中继客户端调用：连接可用则把路径推到 VALID/ACTIVE，断开则降级。
+func (m *manager) SetRelayHealth(peer proto.NodeKey, kind Kind, ok bool, rtt time.Duration) {
+	now := nowFunc()
+
+	m.mu.Lock()
+	defer m.mu.Unlock()
+
+	ps := m.peers[peer]
+	if ps == nil {
+		return
+	}
+
+	var target *pathState
+	for _, st := range ps.paths {
+		if st.path.Kind == kind {
+			target = st
+			break
+		}
+	}
+	if target == nil {
+		return
+	}
+
+	if ok {
+		target.consecFail = 0
+		target.consecOK++
+		if rtt > 0 {
+			target.path.RTT = ewma(target.path.RTT, rtt)
+		}
+		target.path.Score = EffectiveScore(target.path)
+		if target.path.State != StateActive {
+			target.path.State = StateValid
+			target.path.Since = now
+		}
+	} else if target.path.State == StateActive || target.path.State == StateValid {
+		target.path.State = StateDegraded
+	}
+
+	m.evaluateLocked(ps, now)
 }
 
 // probeInterval 返回下一次探测间隔：初始爆发、收敛、长尾、稳定期。

@@ -73,8 +73,8 @@ type Client interface {
 	Close() error
 }
 
-// NewServer 构造中继服务端。
-func NewServer(cfg ServerConfig, v Verifier) (Server, error) { panic("not implemented") }
-
-// NewClient 构造中继客户端。
-func NewClient(cfg ClientConfig) (Client, error) { panic("not implemented") }
+// HomeReporter 是中继客户端的可选能力：声明归属区域并采样 RTT。
+type HomeReporter interface {
+	SendHome(ctx context.Context, region uint32) error
+	Ping(ctx context.Context) error
+}

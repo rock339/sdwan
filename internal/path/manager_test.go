@@ -2,6 +2,7 @@ package path
 
 import (
 	"context"
+	"net/netip"
 	"testing"
 	"time"
 
@@ -239,5 +240,68 @@ func TestManagerPathsSortedByScore(t *testing.T) {
 	paths := m.Paths(peer)
 	if len(paths) != 2 || paths[0].Endpoint.Family != proto.FamilyV6 {
 		t.Fatalf("排序错误: %+v", paths)
+	}
+}
+
+func TestUpdatePeerRegistersRelayPaths(t *testing.T) {
+	m := NewManager(fakeProber{}, NewSelector(), nil).(*manager)
+	peer := proto.NodeKey{0x07}
+	direct := ep(proto.FamilyV4, "10.0.0.1", 1000)
+	relay := proto.Endpoint{Kind: proto.EndpointRelay, Family: proto.FamilyV4, Addr: netip.MustParseAddr("203.0.113.5"), Port: 443}
+
+	if err := m.UpdatePeer(context.Background(), proto.Peer{
+		Key:         peer,
+		Endpoints:   []proto.Endpoint{direct, relay},
+		RelayRegion: 3,
+	}); err != nil {
+		t.Fatalf("UpdatePeer: %v", err)
+	}
+
+	paths := m.Paths(peer)
+	kinds := map[Kind]int{}
+	for _, p := range paths {
+		kinds[p.Kind]++
+	}
+	if kinds[KindDirect] != 1 || kinds[KindPeerRelay] != 1 || kinds[KindRegionRelay] != 1 {
+		t.Fatalf("路径类型分布 = %v, want direct/peer/region 各 1", kinds)
+	}
+}
+
+func TestRelayHealthDrivesSelection(t *testing.T) {
+	fastThresholds(t)
+	m := NewManager(fakeProber{}, NewSelector(), nil).(*manager)
+	peer := proto.NodeKey{0x08}
+
+	direct := ep(proto.FamilyV4, "10.0.0.1", 1000)
+	if err := m.UpdatePeer(context.Background(), proto.Peer{
+		Key:         peer,
+		Endpoints:   []proto.Endpoint{direct},
+		RelayRegion: 1,
+	}); err != nil {
+		t.Fatalf("UpdatePeer: %v", err)
+	}
+
+	// 直连不可用：中继健康上报应直接把区域中继推成 ACTIVE。
+	m.SetRelayHealth(peer, KindRegionRelay, true, 30*time.Millisecond)
+	active, ok := m.Active(peer)
+	if !ok || active.Kind != KindRegionRelay {
+		t.Fatalf("应激活区域中继，实际 %+v", active)
+	}
+
+	// 直连探测通过后，v4 直连（80）高于中继（30）应升级。
+	st := stateOf(m, peer, direct)
+	for i := 0; i < probeValidStreak+switchBetterStreak; i++ {
+		m.applyResult(peer, st, Result{OK: true, RTT: 5 * time.Millisecond}, nil)
+	}
+	if got, _ := m.Active(peer); got.Kind != KindDirect {
+		t.Fatalf("直连可用后应升级到直连，实际 %v", got.Kind)
+	}
+
+	// 中继断开：健康上报失败应把它降级。
+	m.SetRelayHealth(peer, KindRegionRelay, false, 0)
+	for _, p := range m.Paths(peer) {
+		if p.Kind == KindRegionRelay && p.State == StateActive {
+			t.Fatal("断开的中继不应保持 ACTIVE")
+		}
 	}
 }

@@ -8,12 +8,12 @@ cd "$(dirname "$0")/.."
 declare -A BUDGET=(
 	[internal/tunnel]=1200
 	[internal/control]=1450
-	[internal/path]=650
-	[internal/agent]=500
+	[internal/path]=700
+	[internal/agent]=640
 	[internal/store]=400
-	[internal/platform]=260
+	[internal/platform]=420
 	[internal/netmap]=260
-	[internal/relay]=90
+	[internal/relay]=520
 	[internal/token]=120
 	[internal/proto]=80
 	[internal/acl]=60
@@ -24,7 +24,7 @@ declare -A BUDGET=(
 	[cmd/control]=60
 	[cmd/relay]=60
 )
-TOTAL_BUDGET=4800
+TOTAL_BUDGET=5600
 
 count_dir() {
 	local dir=$1

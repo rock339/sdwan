@@ -32,20 +32,24 @@
 | --- | --- | --- |
 | `internal/tunnel` | 1200 | 1081 |
 | `internal/control` | 1450 | 1219 |
-| `internal/path` | 650 | 554 |
-| `internal/agent` | 500 | 427 |
+| `internal/path` | 700 | 650 |
+| `internal/agent` | 640 | 564 |
 | `internal/store`（含 `sqlite` 子包） | 400 | 307 |
-| `internal/platform` | 260 | 199 |
+| `internal/platform` | 420 | 351 |
 | `internal/netmap` | 260 | 193 |
 | `internal/token` | 120 | 83 |
-| `internal/relay` | 90 | 55 |
+| `internal/relay` | 520 | 454 |
 | `internal/proto` | 80 | 55 |
 | `internal/acl` | 60 | 17 |
 | `internal/dns` | 60 | 25 |
 | `internal/compat` | 40 | 10 |
 | `internal/control/policy` | 40 | 3 |
 | `cmd/*`（各） | 60 | 20–25 |
-| **合计** | **4800** | **4293** |
+| **合计** | **5600** | **5094** |
+
+本轮（T3.3/T3.4/T1.6/T3.6）按 §1.2 流程上调了 `relay`/`platform`/`path`/`agent` 与合计预算：
+新增中继服务端与客户端（454 行）、NAT 分类与中继选路（+96 行）、TUN 地址/路由/MSS（+152 行）、
+中继接入 agent（+137 行）。未新增抽象层，均为协议与状态机的必要实现。
 
 门禁：`./scripts/check-codebudget.sh`（已接入 `make check` 与 CI）。超限处理顺序：
 
@@ -103,7 +107,7 @@ A/B 原始数据（同机连续测量，1200B）：
 
 | 阶段 | 指标 | 建议门槛 |
 | --- | --- | --- |
-| T3.3/T3.4 中继 | 单中继转发吞吐 | ≥ 500 MB/s（4 vCPU），帧长 1200B |
+| T3.3/T3.4 中继 | 单中继转发吞吐 | 本机单跳观测 120–200 MB/s（共享 vCPU 抖动大），暂不设门禁；生产 4 vCPU ≥500 MB/s 待专用机校准后再固化为门槛 |
 | T3.3 对等中继 | 切换时丢包 | < 0.1%（切换 10 次统计） |
 | T3.6 双栈 | v6/v4 候选探测收敛 | v6 首个 PONG ≤ 1s，v4 ≤ 1.5s |
 | T5 移动端 | 常驻内存 / 峰值 | iOS ≤ 50MB，Android ≤ 50MB，桌面 ≤ 60MB |

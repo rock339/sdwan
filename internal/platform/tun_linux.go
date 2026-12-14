@@ -66,6 +66,15 @@ func (linuxTunProvider) Open(ctx context.Context, cfg TunConfig) (TunDevice, err
 		mtu = OptimumMTU
 	}
 
+	addrs := make([]string, 0, len(cfg.Addrs))
+	for _, p := range cfg.Addrs {
+		addrs = append(addrs, p.String())
+	}
+	if err := configureTun(ctx, actual, addrs, mtu); err != nil {
+		_ = unix.Close(fd)
+		return nil, err
+	}
+
 	return &linuxTun{
 		file: os.NewFile(uintptr(fd), "/dev/net/tun"),
 		name: actual,

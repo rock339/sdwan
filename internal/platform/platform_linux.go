@@ -2,9 +2,6 @@
 
 package platform
 
-// NewRouteManager 返回 Linux 下的路由实现。
-func NewRouteManager() RouteManager { panic("not implemented") }
-
 // NewDNSManager 返回 Linux 下的 DNS 接管实现。
 func NewDNSManager() DNSManager { panic("not implemented") }
 

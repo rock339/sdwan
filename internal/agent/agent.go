@@ -9,6 +9,7 @@ import (
 	"net"
 	"net/netip"
 	"sync"
+	"sync/atomic"
 
 	"sdwan/internal/acl"
 	"sdwan/internal/control"
@@ -42,6 +43,15 @@ type Config struct {
 	Addrs []netip.Prefix
 	// Peer 是单 peer 直连目标。
 	Peer *PeerConfig
+	// Relay 是可选区域中继；配置后参与选路并作为直连失败时的兜底通道。
+	Relay *RelayConfig
+}
+
+// RelayConfig 是区域中继接入参数。
+type RelayConfig struct {
+	Addr   string
+	Token  []byte
+	Region uint32
 }
 
 // PeerConfig 描述单 peer 直连的对端。
@@ -83,11 +93,14 @@ type agentImpl struct {
 	deps Deps
 	mtu  int
 
-	conn   *net.UDPConn
-	tr     *path.UDPTransport
-	probe  *Prober
-	tunnel tunnel.Manager
-	paths  path.Manager
+	conn    *net.UDPConn
+	tr      *path.UDPTransport
+	probe   *Prober
+	tunnel  tunnel.Manager
+	paths   path.Manager
+	relay   relay.Client
+	relayHR relay.HomeReporter
+	relayUp atomic.Bool
 
 	mu     sync.RWMutex
 	tun    platform.TunDevice
@@ -145,8 +158,17 @@ func New(cfg Config, deps Deps) (Agent, error) {
 		tunnel: deps.Tunnel,
 		paths:  deps.Paths,
 	}
+	if cfg.Relay != nil {
+		rc, err := relay.NewClient(relay.ClientConfig{Addr: cfg.Relay.Addr, Token: cfg.Relay.Token})
+		if err != nil {
+			_ = conn.Close()
+			return nil, fmt.Errorf("%w: %v", ErrInvalidConfig, err)
+		}
+		a.relay = rc
+		a.relayHR, _ = rc.(relay.HomeReporter)
+	}
 	if a.tunnel == nil {
-		a.tunnel = tunnel.NewManagerWithTransport(tunnel.NewHandshaker(cfg.NodeKey), tr, a.deliver)
+		a.tunnel = tunnel.NewManagerWithTransport(tunnel.NewHandshaker(cfg.NodeKey), a.switchTransport(), a.deliver)
 	}
 	if a.paths == nil {
 		a.paths = path.NewManager(probe, path.NewSelector(), tr)
@@ -203,6 +225,9 @@ func (a *agentImpl) Run(ctx context.Context) error {
 	start(a.tunLoop)
 	start(a.udpLoop)
 	start(a.paths.Run)
+	if a.relay != nil {
+		start(a.relayLoop)
+	}
 
 	var runErr error
 	select {

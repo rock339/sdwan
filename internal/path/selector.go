@@ -68,6 +68,8 @@ func EffectiveScore(p Path) int {
 		}
 		score -= penalty
 	}
+	score -= classPenalty(p.Endpoint.Class)
+
 	if score < 0 {
 		score = 0
 	}

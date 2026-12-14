@@ -31,6 +31,27 @@ const (
 	EndpointLearned
 )
 
+// NATClass 是探测得出的 NAT/防火墙分类（终稿 §4.8）。
+type NATClass uint8
+
+const (
+	NATUnknown NATClass = iota
+	// NATPublic 表示观测源与本端候选一致，无 NAT。
+	NATPublic
+	// NATEIM 是端点无关映射（锥形 NAT）。
+	NATEIM
+	// NATADM 是地址相关映射。
+	NATADM
+	// NATAPDM 是地址+端口相关映射（对称 NAT）。
+	NATAPDM
+	// NATOpen 表示 IPv6 可直连。
+	NATOpen
+	// NATStateful 表示 IPv6 有状态防火墙（部分可达）。
+	NATStateful
+	// NATBlocked 表示完全不可达。
+	NATBlocked
+)
+
 // Endpoint 是一个可用于探测的候选地址。
 type Endpoint struct {
 	Family   Family
@@ -40,6 +61,8 @@ type Endpoint struct {
 	Scope    string
 	Priority uint16
 	Expires  time.Time
+	// Class 是探测后写入的 NAT 分类。
+	Class NATClass
 }
 
 // Peer 是 netmap 中一个对端节点的视图。

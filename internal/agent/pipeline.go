@@ -15,8 +15,13 @@ func (a *agentImpl) peerInfo() proto.Peer {
 	if a.cfg.Peer.Addr.Addr().Is6() {
 		family = proto.FamilyV6
 	}
+	region := uint32(0)
+	if a.cfg.Relay != nil {
+		region = a.cfg.Relay.Region
+	}
 	return proto.Peer{
-		Key: proto.NodeKey(a.cfg.Peer.Key),
+		Key:         proto.NodeKey(a.cfg.Peer.Key),
+		RelayRegion: region,
 		Endpoints: []proto.Endpoint{{
 			Family: family,
 			Addr:   a.cfg.Peer.Addr.Addr(),
@@ -53,7 +58,7 @@ func (a *agentImpl) tunLoop(ctx context.Context) error {
 		if err != nil {
 			continue
 		}
-		if err := a.tr.Send(ctx, a.cfg.Peer.Key, wire); err != nil {
+		if err := a.switchTransport().Send(ctx, a.cfg.Peer.Key, wire); err != nil {
 			continue
 		}
 	}
