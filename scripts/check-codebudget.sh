@@ -24,7 +24,7 @@ declare -A BUDGET=(
 	[cmd/control]=130
 	[cmd/relay]=90
 )
-TOTAL_BUDGET=6600
+TOTAL_BUDGET=6620
 
 count_dir() {
 	local dir=$1

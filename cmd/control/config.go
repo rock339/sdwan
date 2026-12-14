@@ -10,6 +10,7 @@ type Config struct {
 	AdminListen string
 	Storage     string
 	TokenKey    string
+	WebRoot     string
 }
 
 func loadConfig(args []string) (Config, error) {
@@ -19,6 +20,7 @@ func loadConfig(args []string) (Config, error) {
 	fs.StringVar(&cfg.AdminListen, "admin-listen", "127.0.0.1:8080", "管理 REST 监听地址，空字符串关闭")
 	fs.StringVar(&cfg.Storage, "storage", "sdwan.db", "SQLite 数据库文件路径")
 	fs.StringVar(&cfg.TokenKey, "token-key", "token.key", "中继令牌签名私钥（不存在则生成，公钥写入 .pub）")
+	fs.StringVar(&cfg.WebRoot, "web-root", "web", "Web 控制台静态目录，空字符串关闭")
 	if err := fs.Parse(args); err != nil {
 		return Config{}, err
 	}

@@ -9,17 +9,9 @@ import (
 	"sdwan/internal/proto"
 )
 
-// ErrBadPacket 表示包无法解析，按拒绝处理。
-var ErrBadPacket = errBadPacket{}
-
-type errBadPacket struct{}
-
-func (errBadPacket) Error() string { return "acl: malformed packet" }
-
 type engine struct {
-	mu      sync.RWMutex
-	rules   []proto.FilterRule
-	version uint64
+	mu    sync.RWMutex
+	rules []proto.FilterRule
 
 	allowed atomic.Uint64
 	denied  atomic.Uint64
@@ -28,10 +20,9 @@ type engine struct {
 // NewEngine 构造过滤器；未命中任何规则时拒绝（默认拒绝）。
 func NewEngine() Engine { return &engine{} }
 
-func (e *engine) Update(rules []proto.FilterRule, version uint64) error {
+func (e *engine) Update(rules []proto.FilterRule, _ uint64) error {
 	e.mu.Lock()
 	e.rules = append([]proto.FilterRule(nil), rules...)
-	e.version = version
 	e.mu.Unlock()
 	return nil
 }

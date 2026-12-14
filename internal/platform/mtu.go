@@ -20,11 +20,6 @@ const (
 	tcpHeaderLen  = 20
 )
 
-// OuterMTU 返回承载给定内层 MTU 所需的外层 MTU。
-func OuterMTU(inner int) int {
-	return inner + OuterOverhead
-}
-
 // MSS 返回该内层 MTU 下应钳制的 TCP MSS：
 // IPv4 为 MTU-40，IPv6 为 MTU-60，避免内层分片。
 func MSS(inner int, family proto.Family) int {

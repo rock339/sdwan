@@ -32,7 +32,8 @@ echo "built: $(ls bin | tr '\n' ' ')"
 cd "$work"
 echo "== control =="
 "$OLDPWD/bin/control" --listen "$CTRL_LISTEN" --admin-listen "$ADMIN_LISTEN" \
-	--storage "$work/sdwan.db" --token-key "$work/token.key" >"$work/control.log" 2>&1 &
+	--storage "$work/sdwan.db" --token-key "$work/token.key" \
+	--web-root "$OLDPWD/web" >"$work/control.log" 2>&1 &
 CTRL_PID=$!
 
 for _ in $(seq 1 50); do
@@ -64,6 +65,18 @@ else
 	echo "FAIL: relay 未监听"
 	exit 1
 fi
+
+echo "-- 控制台页面"
+if curl --noproxy '*' -fsS "http://$ADMIN_LISTEN/" | grep -q "sdwan 控制台"; then
+	echo "OK"
+else
+	echo "FAIL: 控制台静态页不可用"
+	exit 1
+fi
+
+echo "-- 设备接口"
+curl --noproxy '*' -fsS "http://$ADMIN_LISTEN/devices?net=1"
+echo
 
 echo "-- control log"
 cat "$work/control.log"

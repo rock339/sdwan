@@ -6,20 +6,6 @@ import (
 	"sdwan/internal/proto"
 )
 
-func TestOuterMTU(t *testing.T) {
-	cases := []struct {
-		inner, outer int
-	}{
-		{OptimumMTU, 1280},
-		{MaxInnerMTU, 1440},
-	}
-	for _, tc := range cases {
-		if got := OuterMTU(tc.inner); got != tc.outer {
-			t.Fatalf("OuterMTU(%d) = %d, want %d", tc.inner, got, tc.outer)
-		}
-	}
-}
-
 func TestMSS(t *testing.T) {
 	cases := []struct {
 		mtu    int

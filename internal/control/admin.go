@@ -1,6 +1,7 @@
 package control
 
 import (
+	"encoding/hex"
 	"encoding/json"
 	"fmt"
 	"net/http"
@@ -11,8 +12,44 @@ import (
 
 // NewAdminHandler 暴露最小管理接口：中继区域表的读写（demo 与运维使用）。
 // 生产部署应置于内网/TLS 之后并加认证。
-func NewAdminHandler(st store.Store, policy *PolicyStore) http.Handler {
+func NewAdminHandler(st store.Store, policy *PolicyStore, webRoot string) http.Handler {
 	mux := http.NewServeMux()
+
+	// 设备列表：控制台设备页使用。
+	mux.HandleFunc("/devices", func(w http.ResponseWriter, r *http.Request) {
+		if r.Method != http.MethodGet {
+			w.Header().Set("Allow", "GET")
+			w.WriteHeader(http.StatusMethodNotAllowed)
+			return
+		}
+		netID, err := netQuery(r)
+		if err != nil {
+			http.Error(w, err.Error(), http.StatusBadRequest)
+			return
+		}
+		devices, err := st.Devices(r.Context(), netID)
+		if err != nil {
+			http.Error(w, err.Error(), http.StatusInternalServerError)
+			return
+		}
+		type item struct {
+			ID     uint64   `json:"id"`
+			Key    string   `json:"key"`
+			Addrs  []string `json:"addrs"`
+			Online bool     `json:"online"`
+		}
+		out := make([]item, 0, len(devices))
+		for _, d := range devices {
+			addrs := []string{}
+			for _, a := range []string{d.Addr4, d.Addr6} {
+				if a != "" {
+					addrs = append(addrs, a)
+				}
+			}
+			out = append(out, item{d.ID, hex.EncodeToString(d.Key[:4]), addrs, d.Online})
+		}
+		writeJSON(w, out)
+	})
 	mux.HandleFunc("/relay-regions", func(w http.ResponseWriter, r *http.Request) {
 		switch r.Method {
 		case http.MethodGet:
@@ -97,6 +134,11 @@ func NewAdminHandler(st store.Store, policy *PolicyStore) http.Handler {
 			w.WriteHeader(http.StatusMethodNotAllowed)
 		}
 	})
+
+	// 静态托管控制台；webRoot 为空时关闭。
+	if webRoot != "" {
+		mux.Handle("/", http.FileServer(http.Dir(webRoot)))
+	}
 	return mux
 }
 

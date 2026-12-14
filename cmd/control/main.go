@@ -64,7 +64,7 @@ func run(ctx context.Context, cfg Config) error {
 	if cfg.AdminListen != "" {
 		go func() {
 			log.Printf("admin REST on %s", cfg.AdminListen)
-			if err := http.ListenAndServe(cfg.AdminListen, control.NewAdminHandler(st, policy)); err != nil {
+			if err := http.ListenAndServe(cfg.AdminListen, control.NewAdminHandler(st, policy, cfg.WebRoot)); err != nil {
 				log.Printf("admin REST stopped: %v", err)
 			}
 		}()

@@ -794,7 +794,7 @@ func deltaKey(b byte) proto.NodeKey {
 
 func TestAdminRelayRegions(t *testing.T) {
 	fs := newFakeStore()
-	srv := httptest.NewServer(NewAdminHandler(fs, NewPolicyStore()))
+	srv := httptest.NewServer(NewAdminHandler(fs, NewPolicyStore(), ""))
 	defer srv.Close()
 
 	body := strings.NewReader(`{"id":5,"name":"cn","hosts":["a:443","b:443"]}`)
@@ -828,7 +828,7 @@ func TestAdminRelayRegions(t *testing.T) {
 func TestAdminACLAndDNS(t *testing.T) {
 	fs := newFakeStore()
 	policy := NewPolicyStore()
-	srv := httptest.NewServer(NewAdminHandler(fs, policy))
+	srv := httptest.NewServer(NewAdminHandler(fs, policy, ""))
 	defer srv.Close()
 
 	put := func(path, body string) int {
@@ -858,5 +858,34 @@ func TestAdminACLAndDNS(t *testing.T) {
 	records := policy.DNSRecords(1)
 	if len(records) != 1 || records[0].Name != "nas.sdwan" {
 		t.Fatalf("records = %+v", records)
+	}
+}
+
+func TestAdminDevices(t *testing.T) {
+	fs := newFakeStore()
+	if err := fs.UpsertDevice(context.Background(), store.Device{
+		NetID: 1, Key: deltaKey(9), Addr4: "10.0.0.9", Online: true,
+	}); err != nil {
+		t.Fatalf("seed device: %v", err)
+	}
+	srv := httptest.NewServer(NewAdminHandler(fs, NewPolicyStore(), ""))
+	defer srv.Close()
+
+	resp, err := http.Get(srv.URL + "/devices?net=1")
+	if err != nil {
+		t.Fatalf("GET: %v", err)
+	}
+	defer func() { _ = resp.Body.Close() }()
+
+	var out []struct {
+		Key    string   `json:"key"`
+		Addrs  []string `json:"addrs"`
+		Online bool     `json:"online"`
+	}
+	if err := json.NewDecoder(resp.Body).Decode(&out); err != nil {
+		t.Fatalf("decode: %v", err)
+	}
+	if len(out) != 1 || !out[0].Online || len(out[0].Addrs) != 1 || out[0].Addrs[0] != "10.0.0.9" {
+		t.Fatalf("devices = %+v", out)
 	}
 }

@@ -16,14 +16,11 @@ import (
 var ErrNotFound = errors.New("dns: name not found")
 
 type resolver struct {
-	zone     Zone
-	upstream []netip.Addr
+	zone Zone
 }
 
-// NewResolver 构造解析器：先查本地虚拟域，未命中再走上游（本期上游仅保留配置位）。
-func NewResolver(z Zone, upstream []netip.Addr) Resolver {
-	return &resolver{zone: z, upstream: append([]netip.Addr(nil), upstream...)}
-}
+// NewResolver 构造解析器：先查本地虚拟域，未命中返回 ErrNotFound（上游转发待接入）。
+func NewResolver(z Zone, _ []netip.Addr) Resolver { return &resolver{zone: z} }
 
 func (r *resolver) Resolve(ctx context.Context, q Query) (Answer, error) {
 	if err := ctx.Err(); err != nil {
