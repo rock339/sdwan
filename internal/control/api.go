@@ -546,7 +546,14 @@ func (a *api) handleLogin(w http.ResponseWriter, r *http.Request) {
 	}
 
 	u, err := a.acct.UserByUsername(r.Context(), username)
-	if err != nil || !auth.VerifyPassword(u.PasswordHash, body.Password) {
+	// 无论用户是否存在都对同一份成本跑一次 Argon2：否则"不存在"会快 16 倍，
+	// 统一文案也挡不住按耗时枚举用户名（见 TestLoginTimingUniformity）。
+	hash := u.PasswordHash
+	if err != nil || hash == "" {
+		hash = auth.DummyPasswordHash
+	}
+	verified := auth.VerifyPassword(hash, body.Password)
+	if err != nil || !verified {
 		locked, hit := a.limiter.Failure(cfg, keys)
 		a.auditUsername(r, username, "login_failed", "auth", "", "denied")
 		if hit {
@@ -766,8 +773,9 @@ func (a *api) handleForgotPassword(w http.ResponseWriter, r *http.Request) {
 	if a.mailer != nil {
 		text := fmt.Sprintf("账户 %s 的密码重置令牌：%s\n有效期 %d 分钟，仅可使用一次。\n若非本人操作请忽略本邮件。",
 			u.Username, plain, int(ttl.Minutes()))
+		// Secret 让日志发送器知道正文里哪一段是凭据：默认打码，只有显式调试开关才输出原文。
 		if err := a.mailer.Send(r.Context(), mail.Message{
-			To: u.Email, Subject: "SD-WAN 密码重置", Text: text,
+			To: u.Email, Subject: "SD-WAN 密码重置", Text: text, Secret: plain,
 		}); err != nil {
 			result = "mail_failed"
 			slog.Warn("password reset mail failed", "user", u.Username, "err", err)

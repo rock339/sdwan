@@ -12,9 +12,11 @@
 
 | 指标 | 门槛 | 当前实测（中位） | 判定 |
 | --- | --- | --- | --- |
-| 密码学/帧 `Seal+Open`（1200B） | ≥ 300 MB/s | 443–449 MB/s（2.67–2.71 µs/op） | 通过 |
-| 单 peer 直连端到端（1200B） | ≥ 120 MB/s（≈10 万包/秒） | 191–208 MB/s（5.8–6.3 µs/op，≈16–17 万包/秒） | 通过 |
-| 每包堆分配（端到端） | ≤ 6 次 | 5 次 | 通过 |
+| 密码学/帧 `Seal+Open`（1200B） | ≥ 300 MB/s | 527–557 MB/s（2.16–2.28 µs/op，2 allocs） | 通过 |
+| 密码学/帧（热路径口径，缓冲复用） | ≥ 300 MB/s | **896–902 MB/s（1.33 µs/op，0 allocs）** | 通过 |
+| 单 peer 直连端到端（1200B） | ≥ 120 MB/s（≈10 万包/秒） | 163–183 MB/s（6.5–7.3 µs/op，≈13.7–15.3 万包/秒） | 通过 |
+| 每包堆分配（端到端） | ≤ 6 次 | 3 次（剩余为基准夹具的定时器分配） | 通过 |
+| 每包垃圾（端到端） | — | 329–343 B/op（优化前 2887 B/op） | — |
 | 帧开销 | 固定 40B（24B 头 + 16B 标签） | 40B | 通过 |
 | 默认内层 MTU | 1240（外层 1280） | 1240 | 通过 |
 
@@ -32,29 +34,46 @@
 
 | 包 | 预算 | 当前 |
 | --- | --- | --- |
-| `internal/tunnel` | 1200 | 1086 |
-| `internal/control` | 3000 | 2878 |
-| `internal/path` | 700 | 636 |
-| `internal/agent` | 1350 | 1286 |
+| `internal/tunnel` | 1200 | 1112 |
+| `internal/control` | 3000 | 2893 |
+| `internal/path` | 700 | 635 |
+| `internal/agent` | 1450 | 1402 |
 | `internal/store`（含 `sqlite` 子包） | 1000 | 928 |
-| `internal/platform` | 500 | 379 |
-| `internal/netmap` | 260 | 203 |
+| `internal/platform` | 720 | 655 |
+| `internal/netmap` | 260 | 201 |
 | `internal/token` | 120 | 83 |
-| `internal/auth`（控制台账户） | 320 | 261 |
+| `internal/auth`（控制台账户） | 320 | 263 |
 | `internal/relay` | 520 | 446 |
-| `internal/proto` | 80 | 75 |
+| `internal/proto` | 80 | 70 |
 | `internal/acl` | 160 | 126 |
 | `internal/dns` | 120 | 93 |
-| `internal/compat` | 40 | 10 |
-| `internal/control/policy` | 40 | 3 |
-| `cmd/agent` | 170 | 155 |
-| `cmd/control` | 250 | 228 |
+| `cmd/agent` | 170 | 156 |
+| `cmd/control` | 250 | 234 |
 | `cmd/relay` | 90 | 88 |
 | `clients/bridge`（移动端桥接） | 780 | 722 |
-| `internal/mail`（密码找回邮件） | 140 | 97 |
-| **合计** | **10400** | **9789** |
+| `internal/mail`（密码找回邮件） | 140 | 99 |
+| **合计** | **10400** | **10206** |
 
-本轮（完整性补齐：账户体系 + 管理后台）新增 `internal/auth`（密码/令牌原语 121 行）、
+本轮（高危修复 + 数据面热路径）的预算变动：
+
+- **删除**：`internal/compat`（10 行 panic 桩，整包删除）、`internal/control/policy`（7 行空壳）、
+  `mail.FakeSender`（测试替身下沉到 `api_test.go`）、`tunnel.AAD`、`tunnel.NewManager`、
+  `control.NewClient`、`control.NewAdminHandler`、`auth.Limiter.ResetAll`、`platform.MSS`、
+  `proto.Endpoint.Priority/Expires`、`netmap.Self.Tags`、`path.StateFailed`、
+  以及 linux/openwrt/android 三份 `platform` panic 桩，合计 **约 200 行**。
+- **上调** `internal/agent` 1350 → **1450**（净 +52）：B2 把选路结论接进发送路径
+  （`pathEvents`/`reapplyActiveEndpoints`）、B3 的端点反学与 key_id 归属
+  （`attribute`/`peerBySourceIP`/`learnEndpoint`），并把 `peerByEndpoint` 改为 O(1) 索引。
+- **上调** `internal/platform` 500 → **720**（净 +155）：macOS 的 utun / route(8) / ifconfig
+  真实实现（约 330 行）替换了原先 4 个 `panic("not implemented")` 桩；OpenWrt 改为复用
+  Linux 实现（删掉 openwrt 桩后，`tun/route/exec/addr` 的构建约束放宽为 `linux && !android`）。
+- **合计预算保持 10400 不变**（当前 10206，余量 194），新增复杂度由删除抵消。
+
+历史演进的逐轮记录见下方「历轮记录」。
+
+### 历轮记录（按时间倒序，新在上）
+
+- 完整性补齐：账户体系 + 管理后台。新增 `internal/auth`（密码/令牌原语 121 行）、
 SQLite 账户表与查询（约 490 行，计入 `internal/store`）、API v1 与鉴权/错误码/分页/幂等
 （约 950 行，计入 `internal/control`）、启动引导与内嵌资源（`cmd/control` +74 行）；
 按同样口径上调 `internal/control`（1650→2700）、`internal/store`（400→900）、
@@ -134,8 +153,11 @@ STRICT=1 ./scripts/bench.sh
 
 基准实现位置：
 
-- `internal/tunnel/bench_test.go`：`BenchmarkSealOpen`（纯密码学 + 帧编解码）。
+- `internal/tunnel/bench_test.go`：`BenchmarkSealOpen`（每次分配口径）与
+  `BenchmarkSealOpenInto`（热路径口径，缓冲复用、0 allocs）。
 - `internal/agent/agent_test.go`：`BenchmarkDirectPipeline`（内存 TUN + 真实 loopback UDP + 真实握手）。
+- `internal/agent/netmap_bench_test.go`：`BenchmarkPeerByEndpoint`（源地址反查，1/10/50/200 对端）。
+- `internal/control/netmap_bench_test.go`：`BenchmarkNetmapViews`（10/50/200 成员的广播视图构建）。
 
 `BenchmarkDirectPipeline` 的测量方式：注入侧以“在途包窗口 128”限速，保证内核 UDP 缓冲不溢出丢包、
 管道保持饱和；发送完成后等待接收计数达到 `b.N`，因此统计的是**端到端完成吞吐**而非发送速率。
@@ -151,6 +173,10 @@ STRICT=1 ./scripts/bench.sh
 | 3 | 接收热路径先 `PeekType` 分派，探测帧不再进入会话层 | 原先每包先走一次探测解析（完整头部解析 + 2 次 map 查找）再进会话层 | 每包少一次完整解析；CPU 收益小于测量噪声，保留以简化数据流 |
 | 4 | 层级遗漏修复：`Session.Seal/Open` 在 `Close` 并发时可能读到已置空的 AEAD | 代码审查发现（close 与发送并发） | 消除潜在 panic；不加锁热路径，仅在锁内复制接口值 |
 | 5 | 依赖隔离：SQLite 驱动从 `internal/store` 拆到 `internal/store/sqlite` 子包，并加 mips 构建约束 | `agent` 经 `control → store` 把整条驱动链拖进二进制；OpenWrt/mips 直接构建失败 | `agent` 二进制 8.6MB → **1.9MB**；`GOOS=linux GOARCH=mipsle -tags openwrt` 可构建；`control`/`relay` 依赖树不含数据库 |
+| 6 | `Session.SealInto/OpenInto`：加密/解密复用调用方缓冲（`tunLoop` 持一块 wire 缓冲，`manager.Handle` 用 `sync.Pool` 复用明文缓冲） | 每包 2 次 `make`（1280B + 1200B）占全部垃圾的 88% | 热路径密码学 **2156 → 1331 ns/op（1.62×）**、**0 allocs**；端到端 **7631 → 6546 ns（1.16×）**、**2887 → 329 B/op（-89%）**、allocs 5 → 3 |
+| 7 | `peerByEndpoint` 由"遍历全部对端×端点"改为 netmap 周期内维护的 `AddrPort → NodeKey` 索引 | 每包 O(N) 线性扫描，200 对端实测 740 ns/包（占端到端预算 10%） | 200 对端 **740 → 32 ns（23×）**，且与对端数无关（1/10/50/200 均为 31–34 ns） |
+| 8 | netmap 广播：中继区域/子网路由/过滤器/成员排序改为"出锁预取 + 一次快照 + 视图共享只读切片"，JSON 编码移出锁 | 原实现持 `s.mu` 做 N 次 SQLite 查询 + N 次排序 + N 次编码，O(N²) 且阻塞全部连接 | 200 成员一次广播 **16.9–17.9 ms → 0.14–0.16 ms（≈110×）**，allocs 90000 → 444，B/op 15.2 MB → 45 KB；持锁区间不再有 I/O |
+| 9 | 登录对未知用户也跑一次等价 Argon2（`auth.DummyPasswordHash`） | "用户不存在"跳过 Argon2 → 16× 时间侧信道，可枚举用户名 | 存在/不存在用户登录 p50 **32.6 ms vs 2.0 ms（16×）→ 34.4 ms vs 32.5 ms（1.06×）**，回归测试 `TestLoginTimingUniformity` |
 
 A/B 原始数据（同机连续测量，1200B）：
 

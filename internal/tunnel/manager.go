@@ -47,13 +47,9 @@ type manager struct {
 	mu      sync.RWMutex
 	current map[proto.NodeKey]Session
 	live    map[sessionKey]Session
+	// byKeyID 是 key_id → 会话键的反查表，供"源地址漂移"时定位对端。
+	byKeyID map[uint64]sessionKey
 	pending map[proto.NodeKey]*pendingHandshake
-}
-
-// NewManager 构造只处理入站帧的管理器（无发送通道）。
-// 需要主动建连（Ensure/Rekey）时使用 NewManagerWithTransport。
-func NewManager(h Handshaker) Manager {
-	return newManager(h, nil, nil)
 }
 
 // NewManagerWithTransport 构造完整管理器：
@@ -79,8 +75,20 @@ func newManager(h Handshaker, tr Transport, onData DataHandler) *manager {
 		onData:  onData,
 		current: make(map[proto.NodeKey]Session),
 		live:    make(map[sessionKey]Session),
+		byKeyID: make(map[uint64]sessionKey),
 		pending: make(map[proto.NodeKey]*pendingHandshake),
 	}
+}
+
+// PeerForKeyID 用 key_id 反查对端；未知 key_id 返回 false。
+func (m *manager) PeerForKeyID(keyID uint64) (proto.NodeKey, bool) {
+	m.mu.RLock()
+	defer m.mu.RUnlock()
+	k, ok := m.byKeyID[keyID]
+	if !ok {
+		return proto.NodeKey{}, false
+	}
+	return k.peer, true
 }
 
 // Session 返回对端当前会话；已到硬阈值时视为不存在。
@@ -130,12 +138,16 @@ func (m *manager) Ensure(ctx context.Context, peer proto.NodeKey) (Session, erro
 	}
 }
 
+// plainPool 复用解密输出缓冲：每包省一次 1.2KB 分配（GC 压力主要来源）。
+// 语义要求：onData 必须在回调期间用完 payload（当前实现是同步写 TUN / 同步投递）。
+var plainPool = sync.Pool{New: func() any { b := make([]byte, 0, 2048); return &b }}
+
 // Handle 处理一帧入站数据，返回需要回发的帧（通常只有 HS_RESP）。
 //
 // 帧类型分派：
 //   - HS_INIT：入站握手，返回 HS_RESP；
 //   - HS_RESP：完成出站握手；
-//   - DATA/KEEPALIVE：解密并上送 onData；
+//   - DATA/KEEPALIVE：解密并上送 onData（payload 仅在回调期间有效）；
 //   - CLOSE：关闭对应会话；
 //   - PROBE/PROBE_REPLY：属路径层，会话层不消费。
 func (m *manager) Handle(ctx context.Context, from proto.NodeKey, wire []byte) ([]byte, error) {
@@ -172,14 +184,19 @@ func (m *manager) Handle(ctx context.Context, from proto.NodeKey, wire []byte) (
 		if s == nil {
 			return nil, ErrNoSession
 		}
-		plaintext, err := s.Open(from, wire)
+		bp := plainPool.Get().(*[]byte)
+		plaintext, err := s.OpenInto((*bp)[:0], from, wire)
 		if err != nil {
+			plainPool.Put(bp)
 			return nil, err
 		}
+		var dataErr error
 		if f.Type == FrameData && len(plaintext) > 0 && m.onData != nil {
-			if err := m.onData(from, plaintext); err != nil {
-				return nil, err
-			}
+			dataErr = m.onData(from, plaintext)
+		}
+		plainPool.Put(bp)
+		if dataErr != nil {
+			return nil, dataErr
 		}
 		return nil, nil
 
@@ -221,6 +238,9 @@ func (m *manager) Close() error {
 	}
 	for k := range m.current {
 		delete(m.current, k)
+	}
+	for k := range m.byKeyID {
+		delete(m.byKeyID, k)
 	}
 	waiters := make([]*pendingHandshake, 0, len(m.pending))
 	for k, p := range m.pending {
@@ -284,6 +304,7 @@ func (m *manager) adopt(peer proto.NodeKey, sess Session) {
 	old, had := m.current[peer]
 	m.current[peer] = sess
 	m.live[key] = sess
+	m.byKeyID[sess.KeyID()] = key
 	m.mu.Unlock()
 
 	if had && old.KeyID() != sess.KeyID() {
@@ -304,6 +325,9 @@ func (m *manager) dropLive(k sessionKey) {
 	s, ok := m.live[k]
 	if ok && (!isCurrent || current.KeyID() != k.keyID) {
 		delete(m.live, k)
+		if entry, hit := m.byKeyID[k.keyID]; hit && entry == k {
+			delete(m.byKeyID, k.keyID)
+		}
 	} else {
 		ok = false
 	}

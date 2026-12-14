@@ -96,7 +96,7 @@ func TestAADBindsDestination(t *testing.T) {
 	dst[0] = 0xab
 	dst[31] = 0xcd
 
-	aad := AAD(hdr, dst)
+	aad := AppendAAD(nil, hdr, dst)
 	if len(aad) != HeaderLen+len(dst) {
 		t.Fatalf("aad len = %d, want %d", len(aad), HeaderLen+len(dst))
 	}

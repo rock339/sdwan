@@ -39,13 +39,16 @@ func (a *agentImpl) applyNetmap(ctx context.Context, m netmap.Map) {
 	a.mu.Lock()
 	peers := make(map[proto.NodeKey]*peerRoute, len(m.Peers))
 	byIP := make(map[netip.Addr]proto.NodeKey, len(m.Peers))
+	epIndex := make(map[netip.AddrPort]proto.NodeKey, len(m.Peers))
 	for _, p := range m.Peers {
 		route := &peerRoute{peer: p}
 		for _, ep := range p.Endpoints {
 			if ep.Kind == proto.EndpointRelay || !ep.Addr.IsValid() || ep.Port == 0 {
 				continue
 			}
-			route.endpoints = append(route.endpoints, netip.AddrPortFrom(ep.Addr, ep.Port))
+			ap := netip.AddrPortFrom(ep.Addr, ep.Port)
+			route.endpoints = append(route.endpoints, ap)
+			epIndex[ap] = p.Key
 		}
 		if len(route.endpoints) > 0 {
 			a.tr.SetEndpoint(p.Key, route.endpoints[0])
@@ -63,6 +66,8 @@ func (a *agentImpl) applyNetmap(ctx context.Context, m netmap.Map) {
 	}
 	a.peers = peers
 	a.byIP = byIP
+	a.epIndex = epIndex
+	a.learned = 0
 	a.version = m.Version
 	a.mu.Unlock()
 
@@ -72,6 +77,10 @@ func (a *agentImpl) applyNetmap(ctx context.Context, m netmap.Map) {
 	for _, key := range removed {
 		_ = a.paths.RemovePeer(key)
 	}
+
+	// 选路层的结论优先于 netmap 的默认地址：重建候选后把当前生效的直连候选写回发送地址，
+	// 否则每次成员变化都会把流量打回 endpoints[0]。
+	a.reapplyActiveEndpoints(m.Peers)
 
 	// 区域中继：按 netmap 的 Regions 候选做 RTT 选优与故障切换。
 	a.ensureRelay(ctx, relayKey{kind: path.KindRegionRelay}, a.homeRelayHosts(m))
@@ -159,17 +168,67 @@ func (a *agentImpl) peerByIP(addr netip.Addr) (proto.NodeKey, bool) {
 	return key, ok
 }
 
+// peerByEndpoint 按源地址反查对端：O(1) 查表，随 netmap 重建。
 func (a *agentImpl) peerByEndpoint(addr netip.AddrPort) (proto.NodeKey, bool) {
 	a.mu.RLock()
 	defer a.mu.RUnlock()
-	for key, route := range a.peers {
-		for _, ep := range route.endpoints {
-			if ep == addr {
-				return key, true
-			}
+	key, ok := a.epIndex[addr]
+	return key, ok
+}
+
+// maxLearnedEndpoints 是单个 netmap 周期内最多反学多少条源地址，
+// 防止伪造源地址把索引灌爆（超出后仍可用 key_id 反查，只是少一条快路径）。
+const maxLearnedEndpoints = 256
+
+// learnEndpoint 在"一帧已通过认证"后记住对端的新源地址：
+//   - 写回发送地址，使回程立刻可达（NAT 重绑定后无需等 netmap 刷新）；
+//   - 记入反查索引，后续来自该地址的包走快路径。
+//
+// 只允许"新增"而不能改写已有归属，避免伪造源地址劫持别的对端。
+func (a *agentImpl) learnEndpoint(peer proto.NodeKey, addr netip.AddrPort) {
+	if !addr.IsValid() || addr.Port() == 0 {
+		return
+	}
+
+	a.mu.Lock()
+	if _, ok := a.peers[peer]; !ok {
+		a.mu.Unlock()
+		return
+	}
+	if _, exists := a.epIndex[addr]; exists {
+		a.mu.Unlock()
+		return
+	}
+	if a.learned >= maxLearnedEndpoints {
+		a.mu.Unlock()
+		return
+	}
+	a.epIndex[addr] = peer
+	a.learned++
+	a.mu.Unlock()
+
+	a.tr.SetEndpoint(peer, addr)
+}
+
+// reapplyActiveEndpoints 把选路层当前生效的直连候选写回发送地址。
+func (a *agentImpl) reapplyActiveEndpoints(peers []proto.Peer) {
+	for _, p := range peers {
+		active, ok := a.paths.Active(p.Key)
+		if !ok || active.Kind != path.KindDirect {
+			continue
+		}
+		if ap, ok := endpointAddrPort(active.Endpoint); ok {
+			a.tr.SetEndpoint(p.Key, ap)
 		}
 	}
-	return proto.NodeKey{}, false
+}
+
+// endpointAddrPort 把 netmap 候选转成可发送地址；非法/中继候选返回 false。
+func endpointAddrPort(ep proto.Endpoint) (netip.AddrPort, bool) {
+	if !ep.Addr.IsValid() || ep.Port == 0 {
+		return netip.AddrPort{}, false
+	}
+	return netip.AddrPortFrom(ep.Addr, ep.Port), true
 }
 
 func (a *agentImpl) peerKeys() []proto.NodeKey {
@@ -192,12 +251,46 @@ func (a *agentImpl) upsertPeer(p proto.Peer) {
 		if ep.Kind == proto.EndpointRelay || !ep.Addr.IsValid() || ep.Port == 0 {
 			continue
 		}
-		route.endpoints = append(route.endpoints, netip.AddrPortFrom(ep.Addr, ep.Port))
+		ap := netip.AddrPortFrom(ep.Addr, ep.Port)
+		route.endpoints = append(route.endpoints, ap)
+		a.epIndex[ap] = p.Key
 	}
 	a.peers[p.Key] = route
 	for _, prefix := range p.Addrs {
 		a.byIP[prefix.Addr()] = p.Key
 	}
+}
+
+// pathEvents 是选路事件的唯一消费者：
+//   - 直连路径激活时，把该候选地址接到发送路径（否则选路结论永远不生效）；
+//   - 记录切换原因，供路径上报读取。
+func (a *agentImpl) pathEvents(ctx context.Context) error {
+	events := a.paths.Subscribe()
+	for {
+		select {
+		case <-ctx.Done():
+			return ctx.Err()
+		case ev := <-events:
+			if ev.To.Kind == path.KindDirect {
+				if ap, ok := endpointAddrPort(ev.To.Endpoint); ok {
+					a.tr.SetEndpoint(ev.Peer, ap)
+				}
+			}
+			a.mu.Lock()
+			if a.reasons == nil {
+				a.reasons = make(map[proto.NodeKey]string)
+			}
+			a.reasons[ev.Peer] = ev.Reason
+			a.mu.Unlock()
+		}
+	}
+}
+
+// reasonFor 返回对端最近一次切换原因。
+func (a *agentImpl) reasonFor(peer proto.NodeKey) string {
+	a.mu.RLock()
+	defer a.mu.RUnlock()
+	return a.reasons[peer]
 }
 
 // applyPolicy 把 netmap 的 ACL 规则与 DNS 记录应用到本地执行面。
@@ -238,6 +331,7 @@ func (a *agentImpl) ResolveDNS(ctx context.Context, q dns.Query) (dns.Answer, er
 }
 
 // pathReporter 周期性上报每个对端的生效路径（类型、RTT、最近切换原因）。
+// 切换原因由 pathEvents 统一记录，这里只读，避免和它抢同一个事件通道。
 func (a *agentImpl) pathReporter(ctx context.Context) error {
 	reporter, ok := a.ctl.(interface {
 		ReportPath(context.Context, uint8, time.Duration, string) error
@@ -246,8 +340,6 @@ func (a *agentImpl) pathReporter(ctx context.Context) error {
 		return nil
 	}
 
-	events := a.paths.Subscribe()
-	last := make(map[proto.NodeKey]string)
 	ticker := time.NewTicker(5 * time.Second)
 	defer ticker.Stop()
 
@@ -255,12 +347,10 @@ func (a *agentImpl) pathReporter(ctx context.Context) error {
 		select {
 		case <-ctx.Done():
 			return ctx.Err()
-		case ev := <-events:
-			last[ev.Peer] = ev.Reason
 		case <-ticker.C:
 			for _, peer := range a.peerKeys() {
 				if p, ok := a.paths.Active(peer); ok {
-					_ = reporter.ReportPath(ctx, uint8(p.Kind), p.RTT, last[peer])
+					_ = reporter.ReportPath(ctx, uint8(p.Kind), p.RTT, a.reasonFor(peer))
 				}
 			}
 		}

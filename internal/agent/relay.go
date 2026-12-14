@@ -368,6 +368,7 @@ func (a *agentImpl) reportRelay(key relayKey, ok bool, rtt time.Duration) {
 }
 
 // sendFrame 按当前生效路径选择发送通道。
+// 直连地址由 pathEvents 在路径切换时写回 Transport，因此这里只需要区分"中继/直连"。
 func (a *agentImpl) sendFrame(ctx context.Context, peer proto.NodeKey, frame []byte) error {
 	if link := a.activeRelay(peer); link != nil {
 		return link.client.Send(ctx, peer, frame)

@@ -177,7 +177,7 @@ func TestManagerRejectsUnknownSession(t *testing.T) {
 }
 
 func TestManagerWithoutTransport(t *testing.T) {
-	m := NewManager(NewHandshaker(testKey(41)))
+	m := NewManagerWithTransport(NewHandshaker(testKey(41)), nil, nil)
 	if _, err := m.Ensure(context.Background(), mustPub(t, testKey(43))); !errors.Is(err, ErrNoTransport) {
 		t.Fatalf("err = %v, want ErrNoTransport", err)
 	}

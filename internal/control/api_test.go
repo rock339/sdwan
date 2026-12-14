@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"net/http"
@@ -11,6 +12,7 @@ import (
 	"path/filepath"
 	"regexp"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -22,6 +24,38 @@ import (
 
 // 管理面 API 与账户体系测试：覆盖初始化、登录、会话、权限边界、分页、幂等与审计。
 // 使用真实 SQLite（临时文件），不 mock 存储层，保证迁移与 SQL 一起被测到。
+
+// fakeMailer 是 mail.Sender 的测试替身（记录最近 100 封），
+// 放在测试文件里，避免测试代码混进生产二进制。
+type fakeMailer struct {
+	mu       sync.Mutex
+	Messages []mail.Message
+}
+
+func (f *fakeMailer) Send(_ context.Context, msg mail.Message) error {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.Messages = append(f.Messages, msg)
+	if len(f.Messages) > 100 {
+		f.Messages = f.Messages[len(f.Messages)-100:]
+	}
+	return nil
+}
+
+func (f *fakeMailer) Last() (mail.Message, error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	if len(f.Messages) == 0 {
+		return mail.Message{}, errors.New("no messages")
+	}
+	return f.Messages[len(f.Messages)-1], nil
+}
+
+func (f *fakeMailer) Count() int {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	return len(f.Messages)
+}
 
 type fakeClock struct {
 	at time.Time
@@ -35,7 +69,7 @@ type apiEnv struct {
 	t      *testing.T
 	srv    *httptest.Server
 	acct   store.Accounts
-	mailer *mail.FakeSender
+	mailer *fakeMailer
 	clock  *fakeClock
 }
 
@@ -50,7 +84,7 @@ func newAPIEnv(t *testing.T) *apiEnv {
 		t.Fatal("sqlite store 未实现 Accounts")
 	}
 	clock := &fakeClock{at: time.Unix(1_700_000_000, 0)}
-	mailer := &mail.FakeSender{}
+	mailer := &fakeMailer{}
 	handler := NewAdminHandlerWithOptions(AdminOptions{
 		Store:        st,
 		Policy:       NewPolicyStore(),
@@ -588,10 +622,10 @@ func TestPasswordResetFlow(t *testing.T) {
 	e.mustJSON(code, raw, http.StatusCreated)
 
 	// 未知账号同样 204，且不发邮件（防枚举）。
-	before := len(e.mailer.Messages)
+	before := e.mailer.Count()
 	code, _, _ = e.do(http.MethodPost, "/api/v1/auth/password/forgot", map[string]string{"identifier": "nobody"}, "", nil)
-	if code != http.StatusNoContent || len(e.mailer.Messages) != before {
-		t.Fatalf("未知账号: %d mails=%d", code, len(e.mailer.Messages))
+	if code != http.StatusNoContent || e.mailer.Count() != before {
+		t.Fatalf("未知账号: %d mails=%d", code, e.mailer.Count())
 	}
 
 	code, _, _ = e.do(http.MethodPost, "/api/v1/auth/password/forgot", map[string]string{"identifier": "admin"}, "", nil)

@@ -94,7 +94,10 @@ func run(ctx context.Context, cfg Config) error {
 		if cfg.AdminToken != "" {
 			slog.Info("legacy admin token enabled")
 		}
-		var sender mail.Sender = mail.LogSender{}
+		var sender mail.Sender = mail.LogSender{Debug: cfg.MailLogSecret}
+		if cfg.MailLogSecret {
+			slog.Warn("mail log sender: 完整重置令牌将写入日志（-mail-log-secret 仅限调试）")
+		}
 		if cfg.SMTPAddr != "" {
 			sender = mail.SMTPSender{Addr: cfg.SMTPAddr, User: cfg.SMTPUser, Pass: cfg.SMTPPass, From: cfg.MailFrom}
 			slog.Info("password reset mail via smtp", "addr", cfg.SMTPAddr, "from", cfg.MailFrom)

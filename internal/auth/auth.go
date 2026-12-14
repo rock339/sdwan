@@ -64,6 +64,11 @@ func ValidatePassword(password string) error {
 	return nil
 }
 
+// DummyPasswordHash 是一个参数与 HashPassword 完全一致的占位哈希（口令不可知）。
+// 登录时若用户名不存在，也要对它与用户输入的密码跑一次 Argon2，
+// 使"用户不存在"与"密码错误"的耗时一致，避免用户名枚举侧信道。
+const DummyPasswordHash = "$argon2id$v=19$m=32768,t=2,p=2$pY/AofG2llFSd19V1POrZA$231Tq9xv+gq0+Eyw/UdlKPi1sIZhHWYYhL+T6/geqGk"
+
 // HashPassword 返回 PHC 字符串：$argon2id$v=19$m=32768,t=2,p=2$<salt>$<hash>。
 func HashPassword(password string) (string, error) {
 	if err := ValidatePassword(password); err != nil {

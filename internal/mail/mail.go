@@ -6,6 +6,8 @@ package mail
 
 import (
 	"context"
+	"crypto/sha256"
+	"encoding/hex"
 	"errors"
 	"log/slog"
 	"net/smtp"
@@ -13,10 +15,13 @@ import (
 )
 
 // Message 是一封纯文本邮件。
+// Secret 是正文里出现的敏感串（如密码重置令牌）：SMTP 原样发送，
+// 日志发送器默认把它替换成掩码，避免凭据落进日志聚合。
 type Message struct {
 	To      string
 	Subject string
 	Text    string
+	Secret  string
 }
 
 // Sender 是邮件发送接口。
@@ -28,6 +33,8 @@ type Sender interface {
 type LogSender struct {
 	// Logger 为空时使用 slog.Default()。
 	Logger *slog.Logger
+	// Debug 为 true 时输出完整 Secret（仅本地调试，生产禁止打开）。
+	Debug bool
 }
 
 func (s LogSender) Send(_ context.Context, msg Message) error {
@@ -38,12 +45,30 @@ func (s LogSender) Send(_ context.Context, msg Message) error {
 	if logger == nil {
 		logger = slog.Default()
 	}
+	text := msg.Text
+	if msg.Secret != "" && !s.Debug {
+		text = strings.ReplaceAll(text, msg.Secret, MaskSecret(msg.Secret))
+	}
 	logger.Info("mail (log sender)",
 		"to", msg.To,
 		"subject", msg.Subject,
-		"text", msg.Text,
+		"text", text,
 	)
 	return nil
+}
+
+// MaskSecret 返回可安全落日志的掩码：保留前 4 位便于人工比对，其余用 SHA-256 指纹代替。
+// 例：abcd…9f3c1e52
+func MaskSecret(secret string) string {
+	if secret == "" {
+		return ""
+	}
+	sum := sha256.Sum256([]byte(secret))
+	prefix := secret
+	if len(prefix) > 4 {
+		prefix = prefix[:4]
+	}
+	return prefix + "…" + hex.EncodeToString(sum[:4])
 }
 
 // SMTPSender 通过 SMTP 发送纯文本邮件。
@@ -95,27 +120,5 @@ func buildMessage(from string, msg Message) string {
 	return b.String()
 }
 
-// FakeSender 是测试/示例用的内存发送器（记录最近 100 封邮件）。
-type FakeSender struct {
-	Messages []Message
-}
-
-func (f *FakeSender) Send(_ context.Context, msg Message) error {
-	f.Messages = append(f.Messages, msg)
-	if len(f.Messages) > 100 {
-		f.Messages = f.Messages[len(f.Messages)-100:]
-	}
-	return nil
-}
-
-// Last 返回最近一封邮件；没有时返回错误。
-func (f *FakeSender) Last() (Message, error) {
-	if len(f.Messages) == 0 {
-		return Message{}, errors.New("mail: no messages")
-	}
-	return f.Messages[len(f.Messages)-1], nil
-}
-
 var _ Sender = LogSender{}
 var _ Sender = SMTPSender{}
-var _ Sender = (*FakeSender)(nil)

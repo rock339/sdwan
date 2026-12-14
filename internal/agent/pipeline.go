@@ -19,6 +19,8 @@ func (a *agentImpl) tunLoop(ctx context.Context) error {
 		return ErrNotReady
 	}
 	buf := make([]byte, a.mtu+128)
+	// 复用加密输出缓冲：单协程独占，写出后即可复用（UDP/TCP 写都是同步拷贝）。
+	wireBuf := make([]byte, 0, a.mtu+tunnel.Overhead+64)
 
 	for {
 		n, err := tun.ReadPacket(ctx, buf)
@@ -42,10 +44,11 @@ func (a *agentImpl) tunLoop(ctx context.Context) error {
 		if err != nil {
 			continue
 		}
-		wire, err := sess.Seal(peer, buf[:n])
+		wire, err := sess.SealInto(wireBuf[:0], peer, buf[:n])
 		if err != nil {
 			continue
 		}
+		wireBuf = wire[:0]
 		if err := a.sendFrame(ctx, peer, wire); err != nil {
 			continue
 		}
@@ -100,7 +103,12 @@ func (a *agentImpl) udpLoop(ctx context.Context) error {
 		}
 		frame := buf[:n]
 
-		peer, known := a.peerByEndpoint(addr)
+		ftype, err := tunnel.PeekType(frame)
+		if err != nil {
+			continue
+		}
+
+		peer, known := a.attribute(frame, ftype, addr)
 		if !known {
 			if a.cfg.Peer == nil {
 				continue // netmap 模式下无法归属来源，直接丢弃
@@ -108,15 +116,16 @@ func (a *agentImpl) udpLoop(ctx context.Context) error {
 			peer = a.cfg.Peer.Key
 		}
 
-		ftype, err := tunnel.PeekType(frame)
-		if err != nil {
-			continue
-		}
 		if ftype == tunnel.FrameProbe || ftype == tunnel.FrameProbeReply {
 			reply, err := a.probe.Handle(ctx, peer, frame, addr)
-			if err == nil && reply != nil {
+			if err != nil {
+				continue
+			}
+			if reply != nil {
 				_, _ = a.conn.WriteToUDPAddrPort(reply, addr)
 			}
+			// 探测帧同样经过 AEAD 认证，成功后即可反学来源地址。
+			a.learnEndpoint(peer, addr)
 			continue
 		}
 
@@ -127,7 +136,57 @@ func (a *agentImpl) udpLoop(ctx context.Context) error {
 		if reply != nil {
 			_, _ = a.conn.WriteToUDPAddrPort(reply, addr)
 		}
+		// 只有认证通过的帧才反学源地址：NAT 重绑定后回程立刻可用。
+		a.learnEndpoint(peer, addr)
 	}
+}
+
+// attribute 判断一帧属于哪个对端：
+//  1. 源地址在 netmap 候选表里（快路径，O(1)）；
+//  2. 否则用外层头 key_id 反查（key_id 只有通信双方知道，且后续 AEAD 会再认证）；
+//  3. 探测帧没有 key_id，退化为"与该源 IP 相同且唯一"的对端（NAT 端口重绑定的常见情形）。
+func (a *agentImpl) attribute(frame []byte, ftype tunnel.FrameType, addr netip.AddrPort) (proto.NodeKey, bool) {
+	if peer, ok := a.peerByEndpoint(addr); ok {
+		return peer, true
+	}
+
+	if f, err := tunnel.ParseHeader(frame); err == nil && f.KeyID != 0 {
+		if peer, ok := a.tnl.PeerForKeyID(f.KeyID); ok {
+			return peer, true
+		}
+	}
+
+	if ftype == tunnel.FrameProbe || ftype == tunnel.FrameProbeReply {
+		return a.peerBySourceIP(addr.Addr())
+	}
+	return proto.NodeKey{}, false
+}
+
+// peerBySourceIP 在"源 IP 与某个对端候选相同"且唯一时返回该对端。
+// 用于没有 key_id 的探测帧：NAT 重绑定通常保留公网 IP、只换端口。
+func (a *agentImpl) peerBySourceIP(addr netip.Addr) (proto.NodeKey, bool) {
+	if !addr.IsValid() {
+		return proto.NodeKey{}, false
+	}
+
+	a.mu.RLock()
+	defer a.mu.RUnlock()
+
+	var found proto.NodeKey
+	matched := false
+	for key, route := range a.peers {
+		for _, ep := range route.endpoints {
+			if ep.Addr() != addr {
+				continue
+			}
+			if matched && found != key {
+				return proto.NodeKey{}, false // 多个对端同 IP，无法判定
+			}
+			found, matched = key, true
+			break
+		}
+	}
+	return found, matched
 }
 
 // deliver 把解密后的内层包写入 TUN。

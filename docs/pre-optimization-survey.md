@@ -1,5 +1,8 @@
 # sdwan 优化前勘察清单
 
+> **状态：本文件是勘察快照，事实以当时代码为准。** 其中的 B0–B5 与数据面热路径项已在
+> `feat/complete` 分支修复，前后对比见 [performance-budget.md](performance-budget.md) §3。
+>
 > 本轮只勘察，**未修改任何代码、未提交**（`git status` 为空，分支 `trae/agent-43005d37905d29d8`）。
 > 全部数字来自本机实测或仓库代码事实；需要特权/真机的项已单独标注「未测」并给出命令。
 > 实测环境：AMD EPYC 9Y24（5 vCPU，共享）、Linux amd64、Go 1.25.1、SQLite(modernc) WAL、`-benchtime 2s -count 3`。
@@ -227,7 +230,7 @@ Go 总计 **18108 行 / 108 文件**；其中非测试有效代码 **9789 行**�
 | --- | --- | --- | --- |
 | B15 | `control/api.go:385-390`（`truncate`） | 按**字节**截断，可能切碎 UTF-8（`UserAgent` 200 字节、`IP` 64 字节） | 中文 UA 落在第 200 字节边界时入库非法 UTF-8，JSON 输出变 `\ufffd` |
 | B16 | `control/api.go:393-443` | 幂等键**无并发去重**：同 key 并发请求会都执行 `fn` | 双击「创建用户」→ 第二个 409（无副作用泄漏，但语义不符"重放返回原响应"） |
-| B17 | `control/server.go:560-562` | `u, _ = deltaUpdate(...)` 吞掉错误，失败时 `u` 为零值 `Update`，客户端收到 `Version=0` → `Apply` 返回 `ErrInvalidUpdate` → 断连重连 | 编码失败路径缺少日志，表现为"随机重连" |
+| B17 | `control/server.go:560-562` | ~~`u, _ = deltaUpdate(...)` 吞掉错误~~ **更正**：`deltaUpdate` 第二个返回值是 `bool`（是否退回全量），不是 error，原判断有误；该行本身无缺陷（本轮已改为出锁编码） | 实测签名 `func deltaUpdate(prev, next netmap.Map) (netmap.Update, bool)` |
 | B18 | `relay/client.go:72-75` | 连续两次 `SetWriteDeadline`，第一次被覆盖（死语句） | 读代码即可确认 |
 | B19 | `store/sqlite/accounts.go:385-387` | `isUniqueViolation` 靠**匹配错误文本** `"UNIQUE CONSTRAINT"` | 驱动升级/换库后 409 退化成 500。**存疑**：modernc 当前版本文本稳定 |
 | B20 | `agent/prober.go:151-165` | `PROBE_REPLY` 只按 128 位 txid 匹配，**不校验时间戳/来源公钥**（`ProbeReply.Timestamp` 解析后未用） | 同 txid 重放可污染一次 RTT 采样；影响面小（txid 随机、窗口 500ms） |

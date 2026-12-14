@@ -113,13 +113,6 @@ func (l *Limiter) Success(keys []string) {
 	}
 }
 
-// ResetAll 清空全部状态（测试与运维使用）。
-func (l *Limiter) ResetAll() {
-	l.mu.Lock()
-	defer l.mu.Unlock()
-	l.entries = make(map[string]*attemptBucket)
-}
-
 // compactLocked 在条目过多时清理无失败且锁已过期的桶。
 func (l *Limiter) compactLocked(now time.Time, window time.Duration) {
 	if len(l.entries) < 4096 {

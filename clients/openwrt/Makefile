@@ -18,7 +18,7 @@ define Package/$(PKG_NAME)
   SECTION:=net
   CATEGORY:=Network
   TITLE:=SD-WAN agent and relay
-  DEPENDS:=+kmod-tun +nftables
+  DEPENDS:=+kmod-tun +nftables +ip-full
 endef
 
 define Package/$(PKG_NAME)/description

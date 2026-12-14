@@ -1,27 +1,12 @@
 package platform
 
-import (
-	"testing"
+import "testing"
 
-	"sdwan/internal/proto"
-)
-
-func TestMSS(t *testing.T) {
-	cases := []struct {
-		mtu    int
-		family proto.Family
-		want   int
-	}{
-		{OptimumMTU, proto.FamilyV4, 1200},
-		{OptimumMTU, proto.FamilyV6, 1180},
-		{MaxInnerMTU, proto.FamilyV4, 1360},
-		{MaxInnerMTU, proto.FamilyV6, 1340},
-		{40, proto.FamilyV4, 0},
-		{30, proto.FamilyV6, 0},
+func TestMTUConstants(t *testing.T) {
+	if OptimumMTU+OuterOverhead > MinPathMTU {
+		t.Fatalf("OptimumMTU(%d)+OuterOverhead(%d) 超过 IPv6 最小 MTU %d", OptimumMTU, OuterOverhead, MinPathMTU)
 	}
-	for _, tc := range cases {
-		if got := MSS(tc.mtu, tc.family); got != tc.want {
-			t.Fatalf("MSS(%d, v%d) = %d, want %d", tc.mtu, tc.family, got, tc.want)
-		}
+	if MaxInnerMTU <= OptimumMTU {
+		t.Fatalf("MaxInnerMTU(%d) 应大于 OptimumMTU(%d)", MaxInnerMTU, OptimumMTU)
 	}
 }

@@ -18,9 +18,8 @@ import (
 
 // 客户端错误。
 var (
-	ErrMissingMachineKey = errors.New("control: machine private key required")
-	ErrInvalidConfig     = errors.New("control: invalid client config")
-	ErrNotConnected      = errors.New("control: not connected")
+	ErrInvalidConfig = errors.New("control: invalid client config")
+	ErrNotConnected  = errors.New("control: not connected")
 )
 
 const (
@@ -50,13 +49,6 @@ type client struct {
 	updates chan netmap.Map
 	done    chan struct{}
 	once    sync.Once
-}
-
-// NewClient 构造客户端。
-// 认证需要机器私钥做挑战签名，而 ClientConfig 只带公钥，
-// 因此本函数返回 ErrMissingMachineKey；生产请用 NewClientWithSigner。
-func NewClient(cfg ClientConfig) (Client, error) {
-	return nil, ErrMissingMachineKey
 }
 
 // NewClientWithSigner 用机器私钥构造可认证的客户端。

@@ -69,8 +69,9 @@ func (c *client) Send(ctx context.Context, dst proto.NodeKey, frame []byte) erro
 	if conn == nil {
 		return ErrClosed
 	}
-	if dl, ok := ctx.Deadline(); ok {
-		_ = conn.SetWriteDeadline(dl)
+	// 发送超时统一取 writeTimeout；ctx 只用于提前取消（下面显式检查）。
+	if err := ctx.Err(); err != nil {
+		return err
 	}
 	_ = conn.SetWriteDeadline(time.Now().Add(writeTimeout))
 	_, err = conn.Write(data)

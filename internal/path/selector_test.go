@@ -59,7 +59,7 @@ func TestSelectorSkipsUnusable(t *testing.T) {
 	paths := []Path{
 		{Kind: KindDirect, State: StateIdle, Endpoint: ep(proto.FamilyV6, "fd00::1", 1)},
 		{Kind: KindDirect, State: StateProbing, Endpoint: ep(proto.FamilyV6, "fd00::2", 1)},
-		{Kind: KindDirect, State: StateFailed, Endpoint: ep(proto.FamilyV6, "fd00::3", 1)},
+		{Kind: KindDirect, State: StateIdle, Endpoint: ep(proto.FamilyV6, "fd00::3", 1)},
 	}
 	if _, ok := s.Select(paths); ok {
 		t.Fatal("不可用路径不应被选中")

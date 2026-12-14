@@ -23,7 +23,9 @@ type Config struct {
 	SMTPUser string
 	SMTPPass string
 	MailFrom string
-	LogLevel string
+	// MailLogSecret 为 true 时，日志发送器输出完整重置令牌（仅调试用，默认打码）。
+	MailLogSecret bool
+	LogLevel      string
 }
 
 func loadConfig(args []string) (Config, error) {
@@ -41,6 +43,8 @@ func loadConfig(args []string) (Config, error) {
 	fs.StringVar(&cfg.SMTPUser, "smtp-user", "", "SMTP 用户名（可选）")
 	fs.StringVar(&cfg.SMTPPass, "smtp-pass", "", "SMTP 密码（可选）")
 	fs.StringVar(&cfg.MailFrom, "mail-from", "", "发件人地址（配置 SMTP 时必填）")
+	fs.BoolVar(&cfg.MailLogSecret, "mail-log-secret", false,
+		"调试用：日志发送器输出完整密码重置令牌（默认只输出掩码与指纹）")
 	fs.StringVar(&cfg.LogLevel, "log-level", "info", "日志级别：debug/info/warn/error")
 
 	if err := fs.Parse(args); err != nil {

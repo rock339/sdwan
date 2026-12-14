@@ -468,19 +468,57 @@ func (s *server) rotateNodeKey(pc *peerConn, payload []byte) error {
 	return nil
 }
 
-// buildMapLocked 生成指定成员的视图；调用方必须持有 s.mu。
-func (s *server) buildMapLocked(ctx context.Context, ns *netState, self proto.NodeKey) netmap.Map {
-	m := netmap.Map{Version: ns.version}
+// netSnapshot 是一次广播所需的网络级视图。
+// peers/regions/routes/filters 在所有成员视图之间**共享只读**，
+// 因此"给 N 个成员各生成一份视图"从 O(N²) 降为 O(N)（只有 Self 是每成员独有的）。
+type netSnapshot struct {
+	version uint64
+	peers   []proto.Peer
+	regions []netmap.Region
+	routes  []proto.SubnetRoute
+	filters []proto.FilterRule
+}
 
-	for key, mem := range ns.members {
-		if key == self {
-			m.Self = netmap.Self{
-				Key:          key,
-				Addrs:        append([]netip.Prefix(nil), mem.addrs...),
-				RelayEnabled: mem.region != 0,
-			}
-			continue
+// viewFor 基于快照生成某个成员的视图；不复制 Peers/Regions/Routes（只读共享）。
+func (snap *netSnapshot) viewFor(key proto.NodeKey, addrs []netip.Prefix, relayEnabled bool) netmap.Map {
+	m := netmap.Map{Version: snap.version}
+	m.Self = netmap.Self{
+		Key:          key,
+		Addrs:        append([]netip.Prefix(nil), addrs...),
+		RelayEnabled: relayEnabled,
+	}
+	m.Peers = snap.peers
+	m.Filters = snap.filters
+	m.Regions = snap.regions
+	m.Routes = snap.routes
+	return m
+}
+
+// prefetch 出锁读取网络级数据（SQLite 只有一条连接，持锁查询会阻塞所有连接）。
+func (s *server) prefetch(ctx context.Context, netID uint32) ([]netmap.Region, []store.Route) {
+	var regions []netmap.Region
+	if rows, err := s.deps.Store.RelayRegions(ctx); err == nil && len(rows) > 0 {
+		for _, r := range rows {
+			regions = append(regions, netmap.Region{ID: r.ID, Name: r.Name, Hosts: r.Hosts})
 		}
+	} else if len(s.deps.Relays) > 0 {
+		regions = append(regions, s.deps.Relays...)
+	}
+
+	routes, err := s.deps.Store.Routes(ctx, netID)
+	if err != nil {
+		routes = nil
+	}
+	return regions, routes
+}
+
+// snapshotLocked 生成成员视图快照；调用方必须持有 s.mu。
+// 只在锁内做纯内存计算（成员遍历 + 一次排序 + 路由解析），不做 I/O。
+func (s *server) snapshotLocked(ns *netState, regions []netmap.Region, rawRoutes []store.Route) *netSnapshot {
+	snap := &netSnapshot{version: ns.version, regions: regions}
+
+	snap.peers = make([]proto.Peer, 0, len(ns.members))
+	for key, mem := range ns.members {
 		eps := append([]proto.Endpoint(nil), mem.eps...)
 		if mem.relayAdvert && len(eps) > 0 {
 			// 广告对等中继：以首个可达地址的 TLS/443 作为中继端点。
@@ -491,58 +529,57 @@ func (s *server) buildMapLocked(ctx context.Context, ns *netState, self proto.No
 				Kind:   proto.EndpointRelay,
 			})
 		}
-		m.Peers = append(m.Peers, proto.Peer{
+		snap.peers = append(snap.peers, proto.Peer{
 			Key:         key,
-			Addrs:       append([]netip.Prefix(nil), mem.addrs...),
+			Addrs:       mem.addrs,
 			Endpoints:   eps,
 			RelayRegion: mem.region,
 			Online:      len(mem.conns) > 0,
 		})
 	}
-	sort.Slice(m.Peers, func(i, j int) bool {
-		return bytes.Compare(m.Peers[i].Key[:], m.Peers[j].Key[:]) < 0
+	sort.Slice(snap.peers, func(i, j int) bool {
+		return bytes.Compare(snap.peers[i].Key[:], snap.peers[j].Key[:]) < 0
 	})
 
 	if s.deps.Policy != nil {
-		m.Filters, _ = s.deps.Policy.Rules(ns.id)
-	}
-	if regions, err := s.deps.Store.RelayRegions(ctx); err == nil && len(regions) > 0 {
-		for _, r := range regions {
-			m.Regions = append(m.Regions, netmap.Region{ID: r.ID, Name: r.Name, Hosts: r.Hosts})
-		}
-	} else if len(s.deps.Relays) > 0 {
-		m.Regions = append([]netmap.Region(nil), s.deps.Relays...)
+		snap.filters, _ = s.deps.Policy.Rules(ns.id)
 	}
 
-	// 子网路由随 netmap 下发；下一跳按虚拟 IP 映射回节点公钥。
-	if rows, err := s.deps.Store.Routes(ctx, ns.id); err == nil {
-		for _, r := range rows {
-			prefix, parseErr := netip.ParsePrefix(r.Dst)
-			if parseErr != nil {
+	// 子网路由：下一跳按虚拟 IP 映射回节点公钥（每次广播解析一次，而不是每成员一次）。
+	if len(rawRoutes) > 0 {
+		byAddr := make(map[netip.Addr]proto.NodeKey, len(ns.members))
+		for key, mem := range ns.members {
+			for _, p := range mem.addrs {
+				byAddr[p.Addr()] = key
+			}
+		}
+		snap.routes = make([]proto.SubnetRoute, 0, len(rawRoutes))
+		for _, r := range rawRoutes {
+			prefix, err := netip.ParsePrefix(r.Dst)
+			if err != nil {
 				continue
 			}
 			route := proto.SubnetRoute{Dst: prefix}
-			if via, parseErr := netip.ParseAddr(r.Via); parseErr == nil {
-				for key, mem := range ns.members {
-					for _, p := range mem.addrs {
-						if p.Addr() == via {
-							route.Next = key
-						}
-					}
-				}
+			if via, err := netip.ParseAddr(r.Via); err == nil {
+				route.Next = byAddr[via]
 			}
-			m.Routes = append(m.Routes, route)
+			snap.routes = append(snap.routes, route)
 		}
 	}
-	return m
+	return snap
 }
 
-// bumpAndBroadcast 递增版本并向该网络的所有连接推送全量视图。
-// 当前实现一律推全量；增量帧格式已由 netmap 支持，留待成员数变大后启用。
+// bumpAndBroadcast 递增版本并向该网络的所有连接推送视图：
+// 锁内只做内存计算并记录"给谁发什么"，编码与写 socket 全部放到锁外。
 func (s *server) bumpAndBroadcast(netID uint32) {
+	ctx := context.Background()
+
+	// 出锁预取：SQLite 单连接，持锁查询会把所有连接串行化。
+	regions, rawRoutes := s.prefetch(ctx, netID)
+
 	type delivery struct {
-		pc  *peerConn
-		raw []byte
+		pc     *peerConn
+		update netmap.Update
 	}
 
 	s.mu.Lock()
@@ -552,28 +589,31 @@ func (s *server) bumpAndBroadcast(netID uint32) {
 		return
 	}
 	ns.version++
+	snap := s.snapshotLocked(ns, regions, rawRoutes)
+
 	var out []delivery
 	for key, mem := range ns.members {
-		next := s.buildMapLocked(context.Background(), ns, key)
+		next := snap.viewFor(key, mem.addrs, mem.region != 0)
 		for pc := range mem.conns {
 			u := netmap.Update{Full: true, Map: next}
 			if pc.hasBaseline && pc.baseline.Version+1 == ns.version {
+				// 第二个返回值表示"是否退回全量"，返回值本身总是可直接发送的更新。
 				u, _ = deltaUpdate(pc.baseline, next)
 			}
 			pc.baseline, pc.hasBaseline = next, true
-			body, err := encodeUpdate(u)
-			if err != nil {
-				continue
-			}
-			out = append(out, delivery{pc: pc, raw: body})
+			out = append(out, delivery{pc: pc, update: u})
 		}
 	}
 	s.mu.Unlock()
 
 	for _, d := range out {
+		body, err := encodeUpdate(d.update)
+		if err != nil {
+			continue
+		}
 		go func(pc *peerConn, raw []byte) {
 			_ = pc.send(context.Background(), Frame{Type: FrameNetmap, Payload: raw})
-		}(d.pc, d.raw)
+		}(d.pc, body)
 	}
 }
 

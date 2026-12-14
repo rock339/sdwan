@@ -62,7 +62,6 @@ func (a *applier) Apply(u Update) error {
 	if u.Map.Self.Key != (proto.NodeKey{}) {
 		self := u.Map.Self
 		self.Addrs = append([]netip.Prefix(nil), u.Map.Self.Addrs...)
-		self.Tags = append([]string(nil), u.Map.Self.Tags...)
 		next.Self = self
 	}
 	if u.Map.Filters != nil {
@@ -141,7 +140,6 @@ func removePeers(dst []proto.Peer, removed []proto.NodeKey) []proto.Peer {
 func copyMap(in Map) Map {
 	self := in.Self
 	self.Addrs = append([]netip.Prefix(nil), in.Self.Addrs...)
-	self.Tags = append([]string(nil), in.Self.Tags...)
 
 	out := Map{
 		Version: in.Version,

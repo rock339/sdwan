@@ -304,7 +304,7 @@ func (m *manager) evaluateLocked(ps *peerState, now time.Time) {
 	}
 
 	active := ps.active
-	if active.path.State == StateDegraded || active.path.State == StateFailed {
+	if active.path.State == StateDegraded {
 		if ok {
 			m.activateLocked(ps, best, "active path degraded", now)
 		}

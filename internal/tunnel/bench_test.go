@@ -29,6 +29,33 @@ func BenchmarkSealOpen(b *testing.B) {
 	}
 }
 
+// BenchmarkSealOpenInto 测热路径口径：加密/解密都复用调用方缓冲（零分配）。
+// 与 BenchmarkSealOpen 的差值即为"每包两次 make"的 GC 成本。
+func BenchmarkSealOpenInto(b *testing.B) {
+	_, pubA, _, pubB, in, res := handshakeFixture(b)
+
+	payload := make([]byte, 1200)
+	wireBuf := make([]byte, 0, HeaderLen+len(payload)+TagLen)
+	plainBuf := make([]byte, 0, len(payload))
+	b.SetBytes(int64(len(payload)))
+	b.ReportAllocs()
+	b.ResetTimer()
+
+	for i := 0; i < b.N; i++ {
+		wire, err := in.SealInto(wireBuf[:0], pubB, payload)
+		if err != nil {
+			b.Fatal(err)
+		}
+		wireBuf = wire[:0]
+
+		plain, err := res.OpenInto(plainBuf[:0], pubA, wire)
+		if err != nil {
+			b.Fatal(err)
+		}
+		plainBuf = plain[:0]
+	}
+}
+
 func handshakeFixture(tb testing.TB) (proto.NodeKey, proto.NodeKey, proto.NodeKey, proto.NodeKey, *session, *session) {
 	tb.Helper()
 	ctx := contextForBench()

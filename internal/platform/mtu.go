@@ -1,7 +1,5 @@
 package platform
 
-import "sdwan/internal/proto"
-
 // MTU 档位与固定开销（终稿 §1.4、§5.5）。
 const (
 	// OuterOverhead 是隧道外层开销：24B 头 + 16B AEAD 标签。
@@ -13,27 +11,3 @@ const (
 	// MinPathMTU 是 IPv6 要求的最小链路 MTU。
 	MinPathMTU = 1280
 )
-
-const (
-	ipv4HeaderLen = 20
-	ipv6HeaderLen = 40
-	tcpHeaderLen  = 20
-)
-
-// MSS 返回该内层 MTU 下应钳制的 TCP MSS：
-// IPv4 为 MTU-40，IPv6 为 MTU-60，避免内层分片。
-func MSS(inner int, family proto.Family) int {
-	switch family {
-	case proto.FamilyV6:
-		return clampPositive(inner - ipv6HeaderLen - tcpHeaderLen)
-	default:
-		return clampPositive(inner - ipv4HeaderLen - tcpHeaderLen)
-	}
-}
-
-func clampPositive(v int) int {
-	if v < 0 {
-		return 0
-	}
-	return v
-}

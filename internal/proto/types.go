@@ -1,10 +1,7 @@
 // Package proto 只放跨包共享的值类型与常量，不包含任何行为。
 package proto
 
-import (
-	"net/netip"
-	"time"
-)
+import "net/netip"
 
 // NodeKey 是节点公钥（X25519，32 字节），参与会话握手与中继寻址。
 type NodeKey [32]byte
@@ -54,13 +51,11 @@ const (
 
 // Endpoint 是一个可用于探测的候选地址。
 type Endpoint struct {
-	Family   Family
-	Addr     netip.Addr
-	Port     uint16
-	Kind     EndpointKind
-	Scope    string
-	Priority uint16
-	Expires  time.Time
+	Family Family
+	Addr   netip.Addr
+	Port   uint16
+	Kind   EndpointKind
+	Scope  string
 	// Class 是探测后写入的 NAT 分类。
 	Class NATClass
 }

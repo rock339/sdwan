@@ -27,7 +27,6 @@ const (
 	StateValid
 	StateActive
 	StateDegraded
-	StateFailed
 )
 
 // Candidate 是一个待探测的候选。

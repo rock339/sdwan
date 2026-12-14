@@ -69,6 +69,7 @@ type RelayConfig struct {
 type Deps struct {
 	Tun      platform.TunProvider
 	Routes   platform.RouteManager
+	Addr     platform.AddrManager
 	DNS      platform.DNSManager
 	Keys     platform.KeyStore
 	Control  control.Client
@@ -135,7 +136,13 @@ type agentImpl struct {
 	tun   platform.TunDevice
 	peers map[proto.NodeKey]*peerRoute
 	byIP  map[netip.Addr]proto.NodeKey
-	pools map[relayKey]*relayPool
+	// epIndex 是"源地址 → 对端"的反查表（O(1)），随 netmap 重建；
+	// learned 记录本次 netmap 周期内反学到的地址条数，防止被伪造源地址灌爆。
+	epIndex map[netip.AddrPort]proto.NodeKey
+	learned int
+	// reasons 是每个对端最近一次切换原因，供路径上报使用。
+	reasons map[proto.NodeKey]string
+	pools   map[relayKey]*relayPool
 	// version 记录最近一次 netmap 版本，供 Status 使用。
 	version uint64
 
@@ -194,24 +201,29 @@ func New(cfg Config, deps Deps) (Agent, error) {
 	}
 
 	a := &agentImpl{
-		cfg:   cfg,
-		deps:  deps,
-		mtu:   cfg.MTU,
-		conn:  conn,
-		tr:    tr,
-		probe: probe,
-		tnl:   deps.Tunnel,
-		paths: deps.Paths,
-		ctl:   deps.Control,
-		peers: make(map[proto.NodeKey]*peerRoute),
-		byIP:  make(map[netip.Addr]proto.NodeKey),
-		pools: make(map[relayKey]*relayPool),
+		cfg:     cfg,
+		deps:    deps,
+		mtu:     cfg.MTU,
+		conn:    conn,
+		tr:      tr,
+		probe:   probe,
+		tnl:     deps.Tunnel,
+		paths:   deps.Paths,
+		ctl:     deps.Control,
+		peers:   make(map[proto.NodeKey]*peerRoute),
+		byIP:    make(map[netip.Addr]proto.NodeKey),
+		epIndex: make(map[netip.AddrPort]proto.NodeKey),
+		reasons: make(map[proto.NodeKey]string),
+		pools:   make(map[relayKey]*relayPool),
 	}
 	if deps.Routes != nil {
 		a.routes = deps.Routes
-		if am, ok := deps.Routes.(platform.AddrManager); ok {
-			a.addrMgr = am
-		}
+	}
+	// 地址热更新：优先用显式注入的实现，其次兼容"路由管理器同时实现 AddrManager"的老接法。
+	if deps.Addr != nil {
+		a.addrMgr = deps.Addr
+	} else if am, ok := deps.Routes.(platform.AddrManager); ok {
+		a.addrMgr = am
 	}
 	if ts, ok := deps.Control.(control.TokenSource); ok {
 		a.tokenSrc = ts
@@ -307,6 +319,7 @@ func (a *agentImpl) Run(ctx context.Context) error {
 	start(a.tunLoop)
 	start(a.udpLoop)
 	start(a.paths.Run)
+	start(a.pathEvents)
 	if a.cfg.MetricsListen != "" {
 		start(a.serveMetrics)
 	}

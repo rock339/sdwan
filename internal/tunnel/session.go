@@ -113,7 +113,14 @@ func newBLAKE2s() hash.Hash {
 func (s *session) KeyID() uint64 { return s.keyID }
 
 // Seal 加密一帧业务数据，返回完整线格式（24B 头 + 密文 + 16B 标签）。
+// 每次调用都会分配一块新缓冲；热路径请用 SealInto 复用调用方缓冲。
 func (s *session) Seal(dst proto.NodeKey, plaintext []byte) ([]byte, error) {
+	return s.SealInto(make([]byte, 0, HeaderLen+len(plaintext)+TagLen), dst, plaintext)
+}
+
+// SealInto 把加密结果追加到 buf（cap 足够时零分配）。
+// 返回的切片可能指向新的底层数组，调用方应把它作为下一次的 buf 继续复用。
+func (s *session) SealInto(buf []byte, dst proto.NodeKey, plaintext []byte) ([]byte, error) {
 	s.mu.Lock()
 	if s.closed || s.send == nil {
 		s.mu.Unlock()
@@ -128,8 +135,7 @@ func (s *session) Seal(dst proto.NodeKey, plaintext []byte) ([]byte, error) {
 	aead := s.send // 本地持有，避免 Close 置空后空指针
 	s.mu.Unlock()
 
-	// 一次分配：24B 头 + 密文 + 16B 标签，AAD 用栈上数组。
-	buf := make([]byte, 0, HeaderLen+len(plaintext)+TagLen)
+	// 24B 头 + 密文 + 16B 标签一次写入同一块缓冲，AAD 用栈上数组。
 	buf, err := AppendHeader(buf, Frame{Type: FrameData, KeyID: s.keyID, Counter: counter})
 	if err != nil {
 		return nil, err
@@ -144,7 +150,13 @@ func (s *session) Seal(dst proto.NodeKey, plaintext []byte) ([]byte, error) {
 }
 
 // Open 校验并解密一帧。重放判定放在解密之后，避免无效帧污染窗口。
+// plaintext 由本函数分配；热路径请用 OpenInto。
 func (s *session) Open(src proto.NodeKey, wire []byte) ([]byte, error) {
+	return s.OpenInto(nil, src, wire)
+}
+
+// OpenInto 把解密结果追加到 buf（cap 足够时零分配）。
+func (s *session) OpenInto(buf []byte, src proto.NodeKey, wire []byte) ([]byte, error) {
 	f, err := ParseHeader(wire)
 	if err != nil {
 		return nil, err
@@ -168,7 +180,7 @@ func (s *session) Open(src proto.NodeKey, wire []byte) ([]byte, error) {
 	defer scratchPool.Put(sc)
 	sc.nonce = Nonce(f.Counter)
 	aad := AppendAAD(sc.aad[:0], wire[:HeaderLen], s.local)
-	plaintext, err := aead.Open(nil, sc.nonce[:], f.Payload, aad)
+	plaintext, err := aead.Open(buf, sc.nonce[:], f.Payload, aad)
 	if err != nil {
 		return nil, ErrAuth
 	}

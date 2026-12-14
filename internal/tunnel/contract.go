@@ -51,10 +51,15 @@ type SessionStats struct {
 
 // Session 是一对节点之间的一次握手产物。
 // Seal 显式接收目的公钥：AAD 绑定 dst_pub，防止中继改投。
+//
+// SealInto/OpenInto 供热路径复用调用方缓冲（cap 足够时零分配）；
+// Seal/Open 是它们的"每次分配"版本，语义完全相同。
 type Session interface {
 	KeyID() uint64
 	Seal(dst proto.NodeKey, plaintext []byte) ([]byte, error)
+	SealInto(buf []byte, dst proto.NodeKey, plaintext []byte) ([]byte, error)
 	Open(src proto.NodeKey, wire []byte) ([]byte, error)
+	OpenInto(buf []byte, src proto.NodeKey, wire []byte) ([]byte, error)
 	Stats() SessionStats
 	Close() error
 }
@@ -72,6 +77,10 @@ type Manager interface {
 	Ensure(ctx context.Context, peer proto.NodeKey) (Session, error)
 	Handle(ctx context.Context, from proto.NodeKey, frame []byte) (reply []byte, err error)
 	Rekey(ctx context.Context, peer proto.NodeKey) error
+	// PeerForKeyID 用外层头的 key_id 反查对端。
+	// key_id 由握手 channel binding 派生、只有通信双方知道，因此可用于
+	// "源地址未知"（NAT 重绑定）时的归属判断；帧内 AEAD 仍会再做一次认证。
+	PeerForKeyID(keyID uint64) (proto.NodeKey, bool)
 	Close() error
 }
 

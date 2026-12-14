@@ -380,12 +380,6 @@ func TestRotateNodeKey(t *testing.T) {
 	}
 }
 
-func TestNewClientRequiresSigner(t *testing.T) {
-	if _, err := NewClient(ClientConfig{URL: "ws://127.0.0.1:1", Network: "1"}); !errors.Is(err, ErrMissingMachineKey) {
-		t.Fatalf("err = %v, want ErrMissingMachineKey", err)
-	}
-}
-
 func TestNewClientRejectsBadConfig(t *testing.T) {
 	_, priv, err := ed25519.GenerateKey(rand.Reader)
 	if err != nil {
@@ -794,7 +788,7 @@ func deltaKey(b byte) proto.NodeKey {
 
 func TestAdminRelayRegions(t *testing.T) {
 	fs := newFakeStore()
-	srv := httptest.NewServer(NewAdminHandler(fs, NewPolicyStore(), "", ""))
+	srv := httptest.NewServer(NewAdminHandlerWithOptions(AdminOptions{Store: fs, Policy: NewPolicyStore()}))
 	defer srv.Close()
 
 	body := strings.NewReader(`{"id":5,"name":"cn","hosts":["a:443","b:443"]}`)
@@ -828,7 +822,7 @@ func TestAdminRelayRegions(t *testing.T) {
 func TestAdminACLAndDNS(t *testing.T) {
 	fs := newFakeStore()
 	policy := NewPolicyStore()
-	srv := httptest.NewServer(NewAdminHandler(fs, policy, "", ""))
+	srv := httptest.NewServer(NewAdminHandlerWithOptions(AdminOptions{Store: fs, Policy: policy}))
 	defer srv.Close()
 
 	put := func(path, body string) int {
@@ -868,7 +862,7 @@ func TestAdminDevices(t *testing.T) {
 	}); err != nil {
 		t.Fatalf("seed device: %v", err)
 	}
-	srv := httptest.NewServer(NewAdminHandler(fs, NewPolicyStore(), "", ""))
+	srv := httptest.NewServer(NewAdminHandlerWithOptions(AdminOptions{Store: fs, Policy: NewPolicyStore()}))
 	defer srv.Close()
 
 	resp, err := http.Get(srv.URL + "/devices?net=1")
@@ -892,7 +886,7 @@ func TestAdminDevices(t *testing.T) {
 
 func TestAdminTokenAuth(t *testing.T) {
 	fs := newFakeStore()
-	srv := httptest.NewServer(NewAdminHandler(fs, NewPolicyStore(), "", "s3cret"))
+	srv := httptest.NewServer(NewAdminHandlerWithOptions(AdminOptions{Store: fs, Policy: NewPolicyStore(), LegacyToken: "s3cret"}))
 	defer srv.Close()
 
 	resp, err := http.Get(srv.URL + "/devices")
@@ -925,7 +919,7 @@ func TestAdminDevicesPathStatus(t *testing.T) {
 	}
 	policy.SetPath(1, key, PathStatus{Kind: 2, RTTms: 42, Reason: "home region unavailable"})
 
-	srv := httptest.NewServer(NewAdminHandler(fs, policy, "", ""))
+	srv := httptest.NewServer(NewAdminHandlerWithOptions(AdminOptions{Store: fs, Policy: policy}))
 	defer srv.Close()
 
 	resp, err := http.Get(srv.URL + "/devices?net=1")
@@ -956,7 +950,7 @@ func TestAdminMetrics(t *testing.T) {
 	policy.SetACL(1, []proto.FilterRule{{Src: netip.MustParsePrefix("10.0.0.0/24")}})
 	policy.SetPath(1, deltaKey(3), PathStatus{Kind: 1, RTTms: 9})
 
-	srv := httptest.NewServer(NewAdminHandler(fs, policy, "", ""))
+	srv := httptest.NewServer(NewAdminHandlerWithOptions(AdminOptions{Store: fs, Policy: policy}))
 	defer srv.Close()
 
 	resp, err := http.Get(srv.URL + "/metrics")

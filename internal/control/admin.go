@@ -37,17 +37,6 @@ type AdminOptions struct {
 	Now func() time.Time
 }
 
-// NewAdminHandler 保持历史签名：不强制登录、不挂载 API v1。
-// 新部署请使用 NewAdminHandlerWithOptions 并打开 SecureLegacy。
-func NewAdminHandler(st store.Store, policy *PolicyStore, webRoot, token string) http.Handler {
-	return NewAdminHandlerWithOptions(AdminOptions{
-		Store:       st,
-		Policy:      policy,
-		WebRoot:     webRoot,
-		LegacyToken: token,
-	})
-}
-
 // NewAdminHandlerWithOptions 组装管理面：API v1 + 旧版 REST + Web 控制台。
 func NewAdminHandlerWithOptions(o AdminOptions) http.Handler {
 	if o.Policy == nil {

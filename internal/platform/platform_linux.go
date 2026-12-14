@@ -1,9 +1,0 @@
-//go:build linux && !android && !openwrt
-
-package platform
-
-// NewDNSManager 返回 Linux 下的 DNS 接管实现。
-func NewDNSManager() DNSManager { panic("not implemented") }
-
-// NewKeyStore 返回 Linux 下的密钥存储实现（root 0600 文件，可选 TPM2）。
-func NewKeyStore() KeyStore { panic("not implemented") }

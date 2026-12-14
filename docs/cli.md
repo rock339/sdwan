@@ -143,6 +143,63 @@ sudo ./bin/agent -listen 0.0.0.0:41641 -control wss://control.example \
 - 直连不通时先走对等中继/归属中继（“先通再优化”）；区域全挂则按 RTT 切最近区域（60s 抖动上限）。
 - 需要 root（或 `CAP_NET_ADMIN`）与 `/dev/net/tun`。
 
+## 平台支持矩阵
+
+| 平台 | 构建 | 运行状态 | 验证情况 |
+| --- | --- | --- | --- |
+| Linux（x86_64 / arm64） | `go build ./cmd/...` | 完整可用（TUN + 路由 + 地址热更新） | `scripts/e2e-netns.sh`（需 root） |
+| OpenWrt（mips/mipsle） | `go build -tags openwrt ./cmd/...` | 与 Linux 同一实现（`/dev/net/tun` + `iproute2`）；ipk 依赖 `kmod-tun`、`nftables`、`ip-full` | 仅交叉编译通过，**未上机** |
+| macOS（darwin/arm64） | `GOOS=darwin go build ./cmd/...` | 已实现 utun（`AF_SYSTEM/SYSPROTO_CONTROL`）+ `route(8)`/`ifconfig` 地址与路由 | 仅交叉编译通过，**未上机** |
+| Android / iOS | `clients/android`、`clients/ios` | 走 `clients/bridge`（VpnService / NEPacketTunnelProvider），不使用 `cmd/agent` | 未上真机 |
+
+`cmd/agent` 的构建约束是 `!android && !ios`：移动端必须用桥接层，交叉编译 `cmd/agent`
+到移动平台没有意义（早期实现会编译通过但一运行就 panic，现已用构建约束提前拦住）。
+
+### macOS 桌面端的复现与验证（未上机，按此步骤验证）
+
+```bash
+# 1) 交叉编译（CI 已覆盖，仅证明可构建）
+GOOS=darwin GOARCH=arm64 CGO_ENABLED=0 go build ./cmd/agent
+
+# 2) 上机运行（需要 root：创建 utun 与修改路由表）
+sudo ./bin/agent -control ws://<control>:8443 -network 1 -tun utun9 -relay-region 1
+
+# 3) 期望现象
+ifconfig utun9 | grep 'inet '        # 出现 netmap 下发的虚拟 IP（10.0.0.x）
+netstat -rn -f inet | grep utun9     # 出现对端 /32 路由
+ping <对端虚拟 IP>                    # 通
+```
+
+**修复依据**（代码位置）：
+
+- `internal/platform/platform_darwin.go`：`openUtun()` 用 `CTLIOCGINFO` 取控制通道 ID、
+  `connect(sockaddr_ctl)` 绑定 `utunN`，读时剥离 4B 地址族头、写时补齐；
+  `darwinRoutes` 用 `route -n add|delete`，`darwinAddrs` 用 `ifconfig ... alias`。
+- 原先该文件是 4 个 `panic("not implemented")`，`cmd/agent` 在 darwin 上**一启动即 panic**；
+  CI 的 cross job 只 `go build` 不运行，所以门禁一直是通过的。
+
+### OpenWrt 的复现与验证（未上机）
+
+```bash
+# 1) 交叉编译
+GOOS=linux GOARCH=mipsle CGO_ENABLED=0 go build -tags openwrt ./cmd/...
+
+# 2) 打包并在设备上安装（需 OpenWrt SDK 或使用已产出的 ipk）
+./scripts/package-openwrt.sh
+opkg install sdwan_*.ipk        # 会自动带上 kmod-tun / nftables / ip-full
+
+# 3) 期望现象
+/etc/init.d/sdwan start
+ip -o addr show sdwan0          # 出现 netmap 下发的虚拟 IP
+ip route show table all | grep sdwan0
+```
+
+修复依据：`platform_openwrt.go` 原本也是 4 个 panic 桩，现删除该文件，把
+`tun_linux.go`/`route_linux.go`/`exec_linux.go`/`addr_linux.go` 的构建约束从
+`linux && !android && !openwrt` 放宽为 `linux && !android`，OpenWrt 直接复用同一套
+`/dev/net/tun` + `iproute2` 实现；`clients/openwrt/Makefile` 的 `DEPENDS` 补上 `ip-full`
+（busybox 的 `ip` 不支持 `route replace`）。
+
 ## 版本与发布
 
 三个二进制都支持 `-version`（构建期由 `-ldflags -X` 注入）：

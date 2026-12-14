@@ -1,4 +1,4 @@
-//go:build linux && !android && !openwrt
+//go:build linux && !android
 
 package platform
 

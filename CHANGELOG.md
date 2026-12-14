@@ -1,6 +1,44 @@
 # Changelog
 
-## 未发布（feat/complete：账户体系与管理后台）
+## 未发布（feat/complete：高危修复 + 数据面热路径）
+
+按 [docs/pre-optimization-survey.md](docs/pre-optimization-survey.md) 的勘察结论，逐条修复高危项并做数据面优化。
+
+### 修复
+
+- **TUN 地址真的下发了**：`agent.Deps` 新增显式 `Addr platform.AddrManager`，
+  `cmd/agent` 注入 `platform.NewAddrManager()`；此前 `addrMgr` 恒为 nil，
+  netmap 下发的虚拟 IP 从未写进 `sdwan0`（`reconcileAddrs` 永不执行）。
+- **直连选路结论进入发送路径**：新增 `agent.pathEvents` 消费选路事件，
+  路径激活时把候选地址写回 `UDPTransport`；netmap 刷新后再把当前生效候选补回，
+  不再固定发往 `endpoints[0]`。
+- **NAT 重绑定可恢复**：入口归属改为「候选表 O(1) 索引 → 外层 `key_id` 反查 →
+  探测帧按唯一源 IP 归属」，认证通过后反学源地址并立即切换回程；
+  修复前 netmap 模式下未知源地址的包会被直接丢弃。
+- **登录时间侧信道**：未知用户也跑一次等价 Argon2（`auth.DummyPasswordHash`），
+  实测 16× 差异降到 1.06×，并加回归测试 `TestLoginTimingUniformity`。
+- **重置令牌不再明文进日志**：`mail.Message.Secret` + `MaskSecret`，默认输出
+  `前 4 位…SHA-256 前 8 位`；需要原文时显式开启 `-mail-log-secret`。
+- **平台 panic 消除**：macOS 实现真实 utun（`AF_SYSTEM`/`SYSPROTO_CONTROL`）+
+  `route(8)`/`ifconfig`；OpenWrt 复用 Linux 实现（放宽构建约束），
+  ipk 依赖补 `ip-full`；`cmd/agent` 加 `!android && !ios` 构建约束。
+
+### 性能（同机 A/B，详见 performance-budget.md §3）
+
+- `SealInto`/`OpenInto` 复用缓冲：热路径密码学 **2156 → 1331 ns/op（1.62×）、0 allocs**；
+  端到端 **2887 → 329 B/op（-89%）**、allocs 5 → 3。
+- `peerByEndpoint` 改 O(1) 索引：200 对端 **740 → 32 ns/包（23×）**，且与规模无关。
+- netmap 广播：出锁预取 + 单次快照 + 视图共享只读切片 + 出锁编码，
+  200 成员 **16.9 ms → 0.15 ms（≈110×）**，allocs 90000 → 444，持锁区间不再有 I/O。
+
+### 清理
+
+删除 `internal/compat`（panic 桩）、`internal/control/policy`（空壳）、
+`mail.FakeSender`、`tunnel.AAD`/`tunnel.NewManager`、`control.NewClient`/`NewAdminHandler`、
+`auth.Limiter.ResetAll`、`platform.MSS`、`proto.Endpoint.Priority/Expires`、
+`netmap.Self.Tags`、`path.StateFailed` 及三份平台 panic 桩，合计约 200 行。
+
+## 更早（账户体系与管理后台）
 
 在 v0.1.0 基础上把控制面补齐为可独立安装运行的产品，引擎与协议行为不变。
 

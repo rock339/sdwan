@@ -101,12 +101,6 @@ func MarshalFrame(f Frame) ([]byte, error) {
 	return append(hdr, f.Payload...), nil
 }
 
-// AAD 返回 AEAD 附加认证数据：外层头 ‖ dst_node_pub。
-// 目的公钥参与认证，恶意中继改投密文必然解密失败。
-func AAD(header []byte, dst proto.NodeKey) []byte {
-	return AppendAAD(make([]byte, 0, len(header)+len(dst)), header, dst)
-}
-
 // AppendAAD 把"外层头 ‖ dst_pub"追加到 dst，便于用栈上数组避免每包分配。
 func AppendAAD(dst, header []byte, dstKey proto.NodeKey) []byte {
 	dst = append(dst, header...)

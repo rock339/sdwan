@@ -1,3 +1,5 @@
+//go:build !android && !ios
+
 // Package main 是节点守护进程（agent）的入口。
 package main
 
@@ -78,6 +80,7 @@ func run(ctx context.Context, cfg Config) error {
 	}, agent.Deps{
 		Tun:     platform.NewTunProvider(),
 		Routes:  platform.NewRouteManager(),
+		Addr:    platform.NewAddrManager(),
 		Control: client,
 	})
 	if err != nil {
