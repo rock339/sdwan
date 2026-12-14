@@ -68,12 +68,12 @@ func (a *agentImpl) applyNetmap(ctx context.Context, m netmap.Map) {
 	}
 
 	// 区域中继：按 netmap 的 Regions 候选做 RTT 选优与故障切换。
-	a.ensureRelay(ctx, relayKey{kind: path.KindRegionRelay}, a.homeRelayAddrs(m))
+	a.ensureRelay(ctx, relayKey{kind: path.KindRegionRelay}, a.homeRelayHosts(m))
 
 	// 对等中继：仅对广告了中继端点的成员建立连接。
 	for _, p := range m.Peers {
-		if addrs := relayAddrs(p); len(addrs) > 0 {
-			a.ensureRelay(ctx, relayKey{kind: path.KindPeerRelay, peer: p.Key}, addrs)
+		if hosts := relayHosts(p); len(hosts) > 0 {
+			a.ensureRelay(ctx, relayKey{kind: path.KindPeerRelay, peer: p.Key}, hosts)
 		}
 	}
 
@@ -96,22 +96,22 @@ func (a *agentImpl) watchTokens(ctx context.Context) {
 			}
 			type item struct {
 				key   relayKey
-				addrs []string
+				hosts []relayHost
 			}
 			var items []item
 
 			a.mu.RLock()
 			for key, pool := range a.pools {
-				addrs := make([]string, 0, len(pool.links))
-				for addr := range pool.links {
-					addrs = append(addrs, addr)
+				hosts := make([]relayHost, 0, len(pool.links))
+				for _, link := range pool.links {
+					hosts = append(hosts, relayHost{addr: link.addr, region: link.region})
 				}
-				items = append(items, item{key: key, addrs: addrs})
+				items = append(items, item{key: key, hosts: hosts})
 			}
 			a.mu.RUnlock()
 
 			for _, it := range items {
-				a.ensureRelay(ctx, it.key, it.addrs)
+				a.ensureRelay(ctx, it.key, it.hosts)
 			}
 		}
 	}
@@ -134,35 +134,30 @@ func (a *agentImpl) syncPaths(ctx context.Context) error {
 	return nil
 }
 
-// homeRelayAddrs 返回归属区域的全部中继候选：优先静态地址，否则取 netmap。
-func (a *agentImpl) homeRelayAddrs(m netmap.Map) []string {
+// homeRelayHosts 返回全部区域的中继候选（带区域标签）：
+// 归属区域优先由选优逻辑处理，其余区域作为降级候选。
+func (a *agentImpl) homeRelayHosts(m netmap.Map) []relayHost {
 	if a.cfg.Relay != nil && a.cfg.Relay.Addr != "" {
-		return []string{a.cfg.Relay.Addr}
+		return []relayHost{{addr: a.cfg.Relay.Addr, region: a.cfg.Relay.Region}}
 	}
-	region := uint32(0)
-	if a.cfg.Relay != nil {
-		region = a.cfg.Relay.Region
-	}
+	var hosts []relayHost
 	for _, r := range m.Regions {
-		if region != 0 && r.ID != region {
-			continue
-		}
-		if len(r.Hosts) > 0 {
-			return append([]string(nil), r.Hosts...)
+		for _, h := range r.Hosts {
+			hosts = append(hosts, relayHost{addr: h, region: r.ID})
 		}
 	}
-	return nil
+	return hosts
 }
 
-// relayAddrs 返回成员广告的全部对等中继地址。
-func relayAddrs(p proto.Peer) []string {
-	var addrs []string
+// relayHosts 返回成员广告的全部对等中继地址。
+func relayHosts(p proto.Peer) []relayHost {
+	var hosts []relayHost
 	for _, ep := range p.Endpoints {
 		if ep.Kind == proto.EndpointRelay && ep.Addr.IsValid() {
-			addrs = append(addrs, netip.AddrPortFrom(ep.Addr, ep.Port).String())
+			hosts = append(hosts, relayHost{addr: netip.AddrPortFrom(ep.Addr, ep.Port).String()})
 		}
 	}
-	return addrs
+	return hosts
 }
 
 func (a *agentImpl) peerByIP(addr netip.Addr) (proto.NodeKey, bool) {

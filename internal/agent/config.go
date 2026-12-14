@@ -6,7 +6,6 @@ import (
 
 	"sdwan/internal/netmap"
 	"sdwan/internal/platform"
-	"sdwan/internal/proto"
 )
 
 // reconcileSelf 把 netmap 的 Self.Addrs 与对端网段热应用到 TUN 与路由表。
@@ -19,7 +18,7 @@ func (a *agentImpl) reconcileSelf(ctx context.Context, m netmap.Map) {
 		_ = a.reconcileAddrs(ctx, m.Self.Addrs)
 	}
 	if a.routes != nil {
-		_ = a.reconcileRoutes(ctx, routesForPeers(m.Peers, a.iface))
+		_ = a.reconcileRoutes(ctx, routesForMap(m, a.iface))
 	}
 }
 
@@ -73,13 +72,29 @@ func (a *agentImpl) restoreRoutes(ctx context.Context, attempted, prev []platfor
 	}
 }
 
-// routesForPeers 为每个对端虚拟网段生成走 TUN 的 /32、/128 路由。
-func routesForPeers(peers []proto.Peer, iface string) []platform.Route {
+// routesForMap 汇总节点地址（/32、/128）与 netmap 下发的子网路由，统一走 TUN。
+func routesForMap(m netmap.Map, iface string) []platform.Route {
+	seen := make(map[netip.Prefix]struct{})
 	var routes []platform.Route
-	for _, p := range peers {
-		for _, prefix := range p.Addrs {
-			routes = append(routes, platform.Route{Dst: prefix, Iface: iface})
+
+	add := func(prefix netip.Prefix) {
+		if !prefix.IsValid() {
+			return
 		}
+		if _, ok := seen[prefix]; ok {
+			return
+		}
+		seen[prefix] = struct{}{}
+		routes = append(routes, platform.Route{Dst: prefix, Iface: iface})
+	}
+
+	for _, p := range m.Peers {
+		for _, prefix := range p.Addrs {
+			add(prefix)
+		}
+	}
+	for _, r := range m.Routes {
+		add(r.Dst)
 	}
 	return routes
 }

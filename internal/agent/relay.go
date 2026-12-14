@@ -3,6 +3,7 @@ package agent
 import (
 	"bytes"
 	"context"
+	"log"
 	"sync/atomic"
 	"time"
 
@@ -23,9 +24,16 @@ type relayKey struct {
 	peer proto.NodeKey
 }
 
+// relayHost 是一个中继候选及所属区域。
+type relayHost struct {
+	addr   string
+	region uint32
+}
+
 // relayLink 是到单个中继节点的连接及其健康状态。
 type relayLink struct {
 	addr   string
+	region uint32
 	token  []byte
 	client relay.Client
 	hr     relay.HomeReporter
@@ -44,7 +52,10 @@ func (a *agentImpl) startConfiguredRelay(ctx context.Context) {
 	if a.cfg.Relay == nil || a.cfg.Relay.Addr == "" {
 		return
 	}
-	a.ensureRelay(ctx, relayKey{kind: path.KindRegionRelay}, []string{a.cfg.Relay.Addr})
+	a.ensureRelay(ctx, relayKey{kind: path.KindRegionRelay}, []relayHost{{
+		addr:   a.cfg.Relay.Addr,
+		region: a.cfg.Relay.Region,
+	}})
 }
 
 // relayToken 优先取 control 下发的令牌（轮换后自动生效），否则用静态令牌。
@@ -61,16 +72,16 @@ func (a *agentImpl) relayToken() []byte {
 }
 
 // ensureRelay 让候选池收敛到给定地址集合；令牌变化会重建全部连接。
-func (a *agentImpl) ensureRelay(ctx context.Context, key relayKey, addrs []string) {
+func (a *agentImpl) ensureRelay(ctx context.Context, key relayKey, hosts []relayHost) {
 	tok := a.relayToken()
-	if len(tok) == 0 || len(addrs) == 0 {
+	if len(tok) == 0 || len(hosts) == 0 {
 		return
 	}
 
-	wanted := make(map[string]struct{}, len(addrs))
-	for _, addr := range addrs {
-		if addr != "" {
-			wanted[addr] = struct{}{}
+	wanted := make(map[string]uint32, len(hosts))
+	for _, h := range hosts {
+		if h.addr != "" {
+			wanted[h.addr] = h.region
 		}
 	}
 	if len(wanted) == 0 {
@@ -86,14 +97,14 @@ func (a *agentImpl) ensureRelay(ctx context.Context, key relayKey, addrs []strin
 		a.pools[key] = pool
 	}
 	for addr, link := range pool.links {
-		_, keep := wanted[addr]
-		if keep && bytes.Equal(link.token, tok) {
+		region, keep := wanted[addr]
+		if keep && region == link.region && bytes.Equal(link.token, tok) {
 			continue
 		}
 		delete(pool.links, addr)
 		go func(l *relayLink) { _ = l.client.Close() }(link)
 	}
-	for addr := range wanted {
+	for addr, region := range wanted {
 		if _, ok := pool.links[addr]; ok {
 			continue
 		}
@@ -101,7 +112,7 @@ func (a *agentImpl) ensureRelay(ctx context.Context, key relayKey, addrs []strin
 		if err != nil {
 			continue
 		}
-		link := &relayLink{addr: addr, token: append([]byte(nil), tok...), client: rc}
+		link := &relayLink{addr: addr, region: region, token: append([]byte(nil), tok...), client: rc}
 		link.hr, _ = rc.(relay.HomeReporter)
 		pool.links[addr] = link
 		started = append(started, link)
@@ -193,14 +204,120 @@ func (a *agentImpl) relayPingLoop(ctx context.Context, key relayKey, link *relay
 	}
 }
 
+// relaySwitchCooldown 是跨区域切换的最小间隔（抖动上限：稳态 ≤1 次/分钟）。
+var relaySwitchCooldown = time.Minute
+
 // reselect 选出池内最优中继并把健康状态上报给选路层。
 func (a *agentImpl) reselect(key relayKey) {
+	if key.kind == path.KindRegionRelay {
+		a.reselectRegion()
+		return
+	}
+
 	best := a.bestLink(key)
 	if best == nil {
 		a.reportRelay(key, false, 0)
 		return
 	}
 	a.reportRelay(key, true, time.Duration(best.rtt.Load()))
+}
+
+// reselectRegion 做跨区域选优：归属优先，全部不可用切最近区域，并受限抖动。
+func (a *agentImpl) reselectRegion() {
+	key := relayKey{kind: path.KindRegionRelay}
+	home := uint32(0)
+	if a.cfg.Relay != nil {
+		home = a.cfg.Relay.Region
+	}
+
+	a.mu.RLock()
+	var links map[string]*relayLink
+	if pool := a.pools[key]; pool != nil {
+		links = pool.links
+	}
+	cur, last := a.curRegion, a.lastRegionAt
+	a.mu.RUnlock()
+
+	best, reason, changed := pickRegionRelay(links, home, cur, last, time.Now())
+	if best == nil {
+		a.reportRelay(key, false, 0)
+		return
+	}
+
+	if changed {
+		now := time.Now()
+		a.mu.Lock()
+		a.curRegion = best.region
+		a.lastRegionAt = now
+		a.regionReason = reason
+		a.mu.Unlock()
+		log.Printf("[agent] relay region switch %d -> %d addr=%s rtt=%s reason=%s",
+			cur, best.region, best.addr, time.Duration(best.rtt.Load()), reason)
+	}
+
+	a.reportRelay(key, true, time.Duration(best.rtt.Load()))
+}
+
+// pickRegionRelay 在候选池内做跨区域选择。
+// 规则：归属区域有可用节点则用归属；否则选 RTT 最低的区域。
+// 抖动上限：当前区域仍有可用节点且距上次切换不足冷却期时保持不动。
+func pickRegionRelay(links map[string]*relayLink, home, cur uint32, last, now time.Time) (*relayLink, string, bool) {
+	var homeBest, anyBest, curBest *relayLink
+
+	for _, link := range links {
+		if !link.up.Load() {
+			continue
+		}
+		if anyBest == nil || preferRTT(link, anyBest) {
+			anyBest = link
+		}
+		if home != 0 && link.region == home && (homeBest == nil || preferRTT(link, homeBest)) {
+			homeBest = link
+		}
+		if link.region == cur && (curBest == nil || preferRTT(link, curBest)) {
+			curBest = link
+		}
+	}
+
+	if anyBest == nil {
+		return nil, "no relay available", cur != 0
+	}
+
+	// 归属优先（未配置归属时按全局最低 RTT）。
+	if home == 0 || homeBest != nil {
+		best := homeBest
+		reason := "home region recovered"
+		if best == nil {
+			best, reason = anyBest, "relay candidates changed"
+		}
+		if cur == best.region {
+			return best, "", false
+		}
+		if curBest != nil && now.Sub(last) < relaySwitchCooldown {
+			return curBest, "", false
+		}
+		return best, reason, true
+	}
+
+	// 归属全部不可用：切最近区域。
+	if curBest != nil && now.Sub(last) < relaySwitchCooldown {
+		return curBest, "", false
+	}
+	if cur == anyBest.region {
+		return anyBest, "", false
+	}
+	return anyBest, "home region unavailable, nearest region", true
+}
+
+func preferRTT(a, b *relayLink) bool {
+	ar, br := a.rtt.Load(), b.rtt.Load()
+	if ar == 0 {
+		return false
+	}
+	if br == 0 {
+		return true
+	}
+	return ar < br
 }
 
 // bestLink 返回池内可用且 RTT 最低的中继；未测得 RTT 的连接作为兜底。

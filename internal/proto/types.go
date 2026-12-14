@@ -80,6 +80,12 @@ type PortRange struct {
 	Hi uint16
 }
 
+// SubnetRoute 是控制面下发的子网路由（非 /32、/128），Next 为下一跳节点。
+type SubnetRoute struct {
+	Dst  netip.Prefix
+	Next NodeKey
+}
+
 // FilterRule 是控制面编译后下发的单条过滤规则。
 type FilterRule struct {
 	Src   netip.Prefix

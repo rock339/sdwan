@@ -219,3 +219,22 @@ func TestApplyIncrementalRemove(t *testing.T) {
 		t.Fatal("成员数不应变化")
 	}
 }
+
+func TestApplySubnetRoutesReplace(t *testing.T) {
+	a := NewApplier()
+	route := proto.SubnetRoute{Dst: prefix("192.168.9.0/24")}
+	if err := a.Apply(Update{Full: true, Map: Map{Version: 1, Routes: []proto.SubnetRoute{route}}}); err != nil {
+		t.Fatalf("full: %v", err)
+	}
+	if got := a.Current().Routes; len(got) != 1 || got[0].Dst.String() != "192.168.9.0/24" {
+		t.Fatalf("routes = %+v", got)
+	}
+
+	newRoute := proto.SubnetRoute{Dst: prefix("172.16.0.0/16")}
+	if err := a.Apply(Update{Base: 1, Map: Map{Version: 2, Routes: []proto.SubnetRoute{newRoute}}}); err != nil {
+		t.Fatalf("delta: %v", err)
+	}
+	if got := a.Current().Routes; len(got) != 1 || got[0].Dst.String() != "172.16.0.0/16" {
+		t.Fatalf("routes 应整块替换: %+v", got)
+	}
+}

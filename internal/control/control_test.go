@@ -27,6 +27,7 @@ type fakeStore struct {
 	networks map[uint32]store.Network
 	devices  map[proto.NodeKey]store.Device
 	revoked  map[proto.NodeKey]bool
+	routes   []store.Route
 }
 
 func newFakeStore() *fakeStore {
@@ -87,7 +88,11 @@ func (f *fakeStore) UpsertDevice(_ context.Context, d store.Device) error {
 	return nil
 }
 
-func (f *fakeStore) Routes(context.Context, uint32) ([]store.Route, error) { return nil, nil }
+func (f *fakeStore) Routes(_ context.Context, _ uint32) ([]store.Route, error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	return append([]store.Route(nil), f.routes...), nil
+}
 
 func (f *fakeStore) Revoke(_ context.Context, _ uint32, key proto.NodeKey) error {
 	f.mu.Lock()
@@ -681,4 +686,17 @@ func TestRelayTokenRotation(t *testing.T) {
 		time.Sleep(20 * time.Millisecond)
 	}
 	t.Fatal("令牌未轮换")
+}
+
+func TestNetmapIncludesSubnetRoutes(t *testing.T) {
+	e := newTestEnv(t)
+	e.store.mu.Lock()
+	e.store.routes = []store.Route{{NetID: 1, Dst: "192.168.9.0/24", Priority: 10}}
+	e.store.mu.Unlock()
+
+	c, _ := e.newClient(t, 131)
+	m := waitNetmap(t, c, 3*time.Second, func(m netmap.Map) bool { return len(m.Routes) == 1 })
+	if m.Routes[0].Dst.String() != "192.168.9.0/24" {
+		t.Fatalf("子网路由 = %+v", m.Routes)
+	}
 }

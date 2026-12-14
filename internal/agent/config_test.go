@@ -236,3 +236,28 @@ func TestRouteApplyFailureRollsBack(t *testing.T) {
 		t.Fatalf("未加回旧路由: added=%+v deleted=%+v", added, deleted)
 	}
 }
+
+func TestSubnetRoutesApplied(t *testing.T) {
+	cfgDev := &fakeNetConfig{}
+	_, ctl := newConfigTestAgent(t, cfgDev)
+
+	ctl.push(netmap.Map{
+		Version: 1,
+		Routes: []proto.SubnetRoute{{
+			Dst: netip.MustParsePrefix("192.168.9.0/24"),
+		}},
+	})
+
+	deadline := time.Now().Add(2 * time.Second)
+	for time.Now().Before(deadline) {
+		_, routes := cfgDev.snapshot()
+		for _, r := range routes {
+			if r.Dst.String() == "192.168.9.0/24" {
+				return
+			}
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+	_, routes := cfgDev.snapshot()
+	t.Fatalf("子网路由未下发: %+v", routes)
+}

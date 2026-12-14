@@ -9,6 +9,7 @@ import (
 	"net"
 	"net/netip"
 	"sync"
+	"time"
 
 	"sdwan/internal/acl"
 	"sdwan/internal/control"
@@ -112,6 +113,11 @@ type agentImpl struct {
 	iface      string
 	lastAddrs  []netip.Prefix
 	lastRoutes []platform.Route
+
+	// 区域选择状态（防抖与观测）。
+	curRegion    uint32
+	lastRegionAt time.Time
+	regionReason string
 
 	mu    sync.RWMutex
 	tun   platform.TunDevice

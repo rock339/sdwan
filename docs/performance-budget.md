@@ -1,5 +1,7 @@
 # 性能与代码量预算（验收门槛）
 
+> 配套评估：地址/路由是否改用 netlink 见 [netlink-assessment.md](netlink-assessment.md)（结论：暂不替换）。
+>
 > 适用：`phase0/skeleton` 之后的实现阶段。阶段 T1–T3 的直连链路以本文作为性能与规模门槛；
 > 后续三路径、中继、移动端沿用同一方法扩展。
 > 全部数字均为可复现基准，命令见 §2；机器不同会显著影响绝对值，**判定请以本机基线为准**。
@@ -31,9 +33,9 @@
 | 包 | 预算 | 当前 |
 | --- | --- | --- |
 | `internal/tunnel` | 1200 | 1081 |
-| `internal/control` | 1450 | 1306 |
+| `internal/control` | 1450 | 1329 |
 | `internal/path` | 700 | 650 |
-| `internal/agent` | 1200 | 1073 |
+| `internal/agent` | 1200 | 1179 |
 | `internal/store`（含 `sqlite` 子包） | 400 | 307 |
 | `internal/platform` | 500 | 423 |
 | `internal/netmap` | 260 | 193 |
@@ -45,7 +47,7 @@
 | `internal/compat` | 40 | 10 |
 | `internal/control/policy` | 40 | 3 |
 | `cmd/*`（各） | 60 | 20–25 |
-| **合计** | **6400** | **5762** |
+| **合计** | **6400** | **5900** |
 
 本轮（地址/路由热应用 + 中继 RTT 选优与故障切换）上调 `agent`（1000→1200）、`platform`（420→500）
 与合计（6000→6400）：新增 platform 的地址增删与回滚（+72 行）、agent 的 netmap 自配置协调器（+110 行）、

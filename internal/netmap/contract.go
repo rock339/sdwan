@@ -32,6 +32,8 @@ type Map struct {
 	Filters []proto.FilterRule
 	DNS     proto.DNSConfig
 	Regions []Region
+	// Routes 是子网路由（非 /32、/128），整块替换。
+	Routes []proto.SubnetRoute
 }
 
 // Update 是全量或增量视图更新。

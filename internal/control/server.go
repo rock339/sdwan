@@ -344,7 +344,7 @@ func (s *server) attach(ctx context.Context, pc *peerConn, dev store.Device) err
 	m.conns[pc] = struct{}{}
 	m.machine = pc.machine
 	ns.version++
-	update := netmap.Update{Full: true, Map: s.buildMapLocked(ns, pc.key)}
+	update := netmap.Update{Full: true, Map: s.buildMapLocked(ctx, ns, pc.key)}
 	s.mu.Unlock()
 
 	body, err := encodeUpdate(update)
@@ -461,7 +461,7 @@ func (s *server) rotateNodeKey(pc *peerConn, payload []byte) error {
 }
 
 // buildMapLocked 生成指定成员的视图；调用方必须持有 s.mu。
-func (s *server) buildMapLocked(ns *netState, self proto.NodeKey) netmap.Map {
+func (s *server) buildMapLocked(ctx context.Context, ns *netState, self proto.NodeKey) netmap.Map {
 	m := netmap.Map{Version: ns.version}
 
 	for key, mem := range ns.members {
@@ -501,7 +501,34 @@ func (s *server) buildMapLocked(ns *netState, self proto.NodeKey) netmap.Map {
 	if len(s.deps.Relays) > 0 {
 		m.Regions = append([]netmap.Region(nil), s.deps.Relays...)
 	}
+
+	// 子网路由随 netmap 下发；下一跳按虚拟 IP 映射回节点公钥。
+	if rows, err := s.deps.Store.Routes(ctx, ns.id); err == nil {
+		for _, r := range rows {
+			prefix, parseErr := netip.ParsePrefix(r.Dst)
+			if parseErr != nil {
+				continue
+			}
+			route := proto.SubnetRoute{Dst: prefix}
+			if via, parseErr := netip.ParseAddr(r.Via); parseErr == nil {
+				route.Next = lookupMemberLocked(ns, via)
+			}
+			m.Routes = append(m.Routes, route)
+		}
+	}
 	return m
+}
+
+// lookupMemberLocked 把虚拟 IP 映射回成员公钥。
+func lookupMemberLocked(ns *netState, addr netip.Addr) proto.NodeKey {
+	for key, mem := range ns.members {
+		for _, p := range mem.addrs {
+			if p.Addr() == addr {
+				return key
+			}
+		}
+	}
+	return proto.NodeKey{}
 }
 
 // bumpAndBroadcast 递增版本并向该网络的所有连接推送全量视图。
@@ -521,7 +548,7 @@ func (s *server) bumpAndBroadcast(netID uint32) {
 	ns.version++
 	var out []delivery
 	for key, mem := range ns.members {
-		body, err := encodeUpdate(netmap.Update{Full: true, Map: s.buildMapLocked(ns, key)})
+		body, err := encodeUpdate(netmap.Update{Full: true, Map: s.buildMapLocked(context.Background(), ns, key)})
 		if err != nil {
 			continue
 		}

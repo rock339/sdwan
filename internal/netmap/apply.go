@@ -71,6 +71,9 @@ func (a *applier) Apply(u Update) error {
 	if u.Map.Regions != nil {
 		next.Regions = copyRegions(u.Map.Regions)
 	}
+	if u.Map.Routes != nil {
+		next.Routes = append([]proto.SubnetRoute(nil), u.Map.Routes...)
+	}
 	next.Peers = upsertPeers(next.Peers, u.Map.Peers)
 	if len(u.Removed) > 0 {
 		next.Peers = removePeers(next.Peers, u.Removed)
@@ -141,6 +144,7 @@ func copyMap(in Map) Map {
 	}
 	out.Filters = copyFilters(in.Filters)
 	out.Regions = copyRegions(in.Regions)
+	out.Routes = append([]proto.SubnetRoute(nil), in.Routes...)
 	return out
 }
 

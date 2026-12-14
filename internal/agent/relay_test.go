@@ -239,3 +239,45 @@ func TestMultiRelayFailover(t *testing.T) {
 		t.Fatalf("B 收到的包不一致: %d 字节", len(got))
 	}
 }
+
+func TestRegionSelection(t *testing.T) {
+	mk := func(region uint32, up bool, rtt time.Duration) *relayLink {
+		l := &relayLink{region: region}
+		l.up.Store(up)
+		l.rtt.Store(int64(rtt))
+		return l
+	}
+
+	home := mk(1, true, 20*time.Millisecond)
+	near := mk(2, true, 5*time.Millisecond)
+	links := map[string]*relayLink{"home": home, "near": near}
+
+	if best, reason, changed := pickRegionRelay(links, 1, 0, time.Time{}, time.Now()); best != home || !changed || reason == "" {
+		t.Fatalf("归属可用时应选归属: %v %q %v", best, reason, changed)
+	}
+
+	// 归属全部不可用 → 切到 RTT 最低的区域。
+	home.up.Store(false)
+	last := time.Now().Add(-2 * time.Minute)
+	best, reason, changed := pickRegionRelay(links, 1, 2, last, time.Now())
+	if best != near || changed || reason != "" {
+		t.Fatalf("冷却期后当前区域仍可用应保持不动: %v %q %v", best, reason, changed)
+	}
+
+	// 当前区域是另一个不可用区域：直接切最近。
+	best, reason, changed = pickRegionRelay(links, 1, 3, time.Now(), time.Now())
+	if best != near || !changed || reason != "home region unavailable, nearest region" {
+		t.Fatalf("归属不可用应切最近区域: %v %q %v", best, reason, changed)
+	}
+
+	// 抖动抑制：刚切换过、当前区域仍有可用节点时不再切。
+	best, _, changed = pickRegionRelay(links, 1, 2, time.Now(), time.Now())
+	if best != near || changed {
+		t.Fatalf("冷却期内不应再次切换: %v %v", best, changed)
+	}
+
+	near.up.Store(false)
+	if best, _, _ := pickRegionRelay(links, 1, 2, time.Time{}, time.Now()); best != nil {
+		t.Fatal("全部不可用应返回 nil")
+	}
+}
