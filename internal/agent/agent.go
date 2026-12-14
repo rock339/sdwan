@@ -298,6 +298,7 @@ func (a *agentImpl) Run(ctx context.Context) error {
 	start(a.paths.Run)
 	if a.ctl != nil {
 		start(a.controlLoop)
+		start(a.pathReporter)
 	} else {
 		a.startConfiguredRelay(ctx)
 	}

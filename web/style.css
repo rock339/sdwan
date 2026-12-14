@@ -172,6 +172,11 @@ html, body {
 
 .spacer { flex: 1; }
 
+.token-field {
+  width: var(--ds-sidebar-width);
+  height: var(--ds-topbar-control-height);
+}
+
 .main {
   display: grid;
   gap: var(--ds-space-6);

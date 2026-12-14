@@ -6,20 +6,30 @@ import (
 	"sdwan/internal/proto"
 )
 
+// PathStatus 是 agent 上报的当前生效路径状态。
+type PathStatus struct {
+	Kind   uint8  `json:"kind"`
+	RTTms  uint32 `json:"rttMs"`
+	Reason string `json:"reason"`
+	At     int64  `json:"at"`
+}
+
 // PolicyStore 是运行期可热更的 ACL 与 DNS 记录（控制台 REST 写入，netmap 下发）。
 type PolicyStore struct {
-	mu  sync.RWMutex
-	acl map[uint32][]proto.FilterRule
-	dns map[uint32][]proto.DNSRecord
-	ver map[uint32]uint64
+	mu   sync.RWMutex
+	acl  map[uint32][]proto.FilterRule
+	dns  map[uint32][]proto.DNSRecord
+	ver  map[uint32]uint64
+	path map[uint32]map[proto.NodeKey]PathStatus
 }
 
 // NewPolicyStore 构造空的策略仓库。
 func NewPolicyStore() *PolicyStore {
 	return &PolicyStore{
-		acl: make(map[uint32][]proto.FilterRule),
-		dns: make(map[uint32][]proto.DNSRecord),
-		ver: make(map[uint32]uint64),
+		acl:  make(map[uint32][]proto.FilterRule),
+		dns:  make(map[uint32][]proto.DNSRecord),
+		ver:  make(map[uint32]uint64),
+		path: make(map[uint32]map[proto.NodeKey]PathStatus),
 	}
 }
 
@@ -51,4 +61,21 @@ func (p *PolicyStore) DNSRecords(netID uint32) []proto.DNSRecord {
 	p.mu.RLock()
 	defer p.mu.RUnlock()
 	return append([]proto.DNSRecord(nil), p.dns[netID]...)
+}
+
+// SetPath 记录某节点上报的路径状态。
+func (p *PolicyStore) SetPath(netID uint32, node proto.NodeKey, st PathStatus) {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	if p.path[netID] == nil {
+		p.path[netID] = make(map[proto.NodeKey]PathStatus)
+	}
+	p.path[netID][node] = st
+}
+
+// PathStatus 读取某节点的路径状态；未上报时返回零值。
+func (p *PolicyStore) PathStatus(netID uint32, node proto.NodeKey) PathStatus {
+	p.mu.RLock()
+	defer p.mu.RUnlock()
+	return p.path[netID][node]
 }

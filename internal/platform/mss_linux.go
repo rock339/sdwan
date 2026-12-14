@@ -25,13 +25,8 @@ func applyMSS(ctx context.Context, bin, iface string, mss int) error {
 	if mss <= 0 || iface == "" {
 		return nil
 	}
-	rule := []string{
-		"-t", "mangle", "FORWARD",
-		"-o", iface,
-		"-p", "tcp",
-		"--tcp-flags", "SYN,RST", "SYN",
-		"-j", "TCPMSS", "--set-mss", strconv.Itoa(mss),
-	}
+	rule := []string{"-t", "mangle", "FORWARD", "-o", iface, "-p", "tcp",
+		"--tcp-flags", "SYN,RST", "SYN", "-j", "TCPMSS", "--set-mss", strconv.Itoa(mss)}
 	if _, err := commandRunner(ctx, bin, append([]string{"-C"}, rule...)...); err == nil {
 		return nil // 已存在
 	}

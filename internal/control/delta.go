@@ -10,11 +10,9 @@ import (
 // deltaUpdate 计算两次视图之间的增量；块级变化（Self/过滤器/DNS/区域/子网路由）
 // 无法用增量表达时退回全量。
 func deltaUpdate(prev, next netmap.Map) (netmap.Update, bool) {
-	if !reflect.DeepEqual(prev.Self, next.Self) ||
-		!reflect.DeepEqual(prev.Filters, next.Filters) ||
-		!reflect.DeepEqual(prev.DNS, next.DNS) ||
-		!reflect.DeepEqual(prev.Regions, next.Regions) ||
-		!reflect.DeepEqual(prev.Routes, next.Routes) {
+	if !reflect.DeepEqual(prev.Self, next.Self) || !reflect.DeepEqual(prev.Filters, next.Filters) ||
+		!reflect.DeepEqual(prev.DNS, next.DNS) || !reflect.DeepEqual(prev.Regions, next.Regions) ||
+		!reflect.DeepEqual(prev.Routes, next.Routes) || !reflect.DeepEqual(prev.DNSRecords, next.DNSRecords) {
 		return netmap.Update{Full: true, Map: next}, true
 	}
 

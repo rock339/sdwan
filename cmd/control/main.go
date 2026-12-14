@@ -62,9 +62,12 @@ func run(ctx context.Context, cfg Config) error {
 	}
 
 	if cfg.AdminListen != "" {
+		if cfg.AdminToken != "" {
+			log.Printf("admin auth enabled")
+		}
 		go func() {
 			log.Printf("admin REST on %s", cfg.AdminListen)
-			if err := http.ListenAndServe(cfg.AdminListen, control.NewAdminHandler(st, policy, cfg.WebRoot)); err != nil {
+			if err := http.ListenAndServe(cfg.AdminListen, control.NewAdminHandler(st, policy, cfg.WebRoot, cfg.AdminToken)); err != nil {
 				log.Printf("admin REST stopped: %v", err)
 			}
 		}()

@@ -1,10 +1,12 @@
 package control
 
 import (
+	"crypto/subtle"
 	"encoding/hex"
 	"encoding/json"
-	"fmt"
 	"net/http"
+	"strconv"
+	"strings"
 
 	"sdwan/internal/proto"
 	"sdwan/internal/store"
@@ -12,7 +14,7 @@ import (
 
 // NewAdminHandler 暴露最小管理接口：中继区域表的读写（demo 与运维使用）。
 // 生产部署应置于内网/TLS 之后并加认证。
-func NewAdminHandler(st store.Store, policy *PolicyStore, webRoot string) http.Handler {
+func NewAdminHandler(st store.Store, policy *PolicyStore, webRoot, token string) http.Handler {
 	mux := http.NewServeMux()
 
 	// 设备列表：控制台设备页使用。
@@ -33,10 +35,13 @@ func NewAdminHandler(st store.Store, policy *PolicyStore, webRoot string) http.H
 			return
 		}
 		type item struct {
-			ID     uint64   `json:"id"`
-			Key    string   `json:"key"`
-			Addrs  []string `json:"addrs"`
-			Online bool     `json:"online"`
+			ID         uint64   `json:"id"`
+			Key        string   `json:"key"`
+			Addrs      []string `json:"addrs"`
+			Online     bool     `json:"online"`
+			PathKind   uint8    `json:"pathKind"`
+			PathRTTms  uint32   `json:"pathRttMs"`
+			PathReason string   `json:"pathReason"`
 		}
 		out := make([]item, 0, len(devices))
 		for _, d := range devices {
@@ -46,7 +51,8 @@ func NewAdminHandler(st store.Store, policy *PolicyStore, webRoot string) http.H
 					addrs = append(addrs, a)
 				}
 			}
-			out = append(out, item{d.ID, hex.EncodeToString(d.Key[:4]), addrs, d.Online})
+			ps := policy.PathStatus(netID, d.Key)
+			out = append(out, item{d.ID, hex.EncodeToString(d.Key[:4]), addrs, d.Online, ps.Kind, ps.RTTms, ps.Reason})
 		}
 		writeJSON(w, out)
 	})
@@ -139,7 +145,21 @@ func NewAdminHandler(st store.Store, policy *PolicyStore, webRoot string) http.H
 	if webRoot != "" {
 		mux.Handle("/", http.FileServer(http.Dir(webRoot)))
 	}
-	return mux
+	if token == "" {
+		return mux
+	}
+	// 只保护 API；静态资源放行，保证控制台可加载后再填令牌。
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/devices", "/acl", "/dns", "/relay-regions":
+			got := strings.TrimPrefix(r.Header.Get("Authorization"), "Bearer ")
+			if subtle.ConstantTimeCompare([]byte(got), []byte(token)) != 1 {
+				http.Error(w, "unauthorized", http.StatusUnauthorized)
+				return
+			}
+		}
+		mux.ServeHTTP(w, r)
+	})
 }
 
 // netQuery 从 ?net= 读取网络 ID，默认 1。
@@ -148,11 +168,8 @@ func netQuery(r *http.Request) (uint32, error) {
 	if raw == "" {
 		return 1, nil
 	}
-	var id uint32
-	if _, err := fmt.Sscanf(raw, "%d", &id); err != nil {
-		return 0, err
-	}
-	return id, nil
+	id, err := strconv.ParseUint(raw, 10, 32)
+	return uint32(id), err
 }
 
 func writeJSON(w http.ResponseWriter, v any) {

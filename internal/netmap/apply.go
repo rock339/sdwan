@@ -78,7 +78,7 @@ func (a *applier) Apply(u Update) error {
 		next.Routes = append([]proto.SubnetRoute(nil), u.Map.Routes...)
 	}
 	if u.Map.DNSRecords != nil {
-		next.DNSRecords = copyDNSRecords(u.Map.DNSRecords)
+		next.DNSRecords = append([]proto.DNSRecord(nil), u.Map.DNSRecords...)
 	}
 	next.Peers = upsertPeers(next.Peers, u.Map.Peers)
 	if len(u.Removed) > 0 {
@@ -155,7 +155,7 @@ func copyMap(in Map) Map {
 	out.Filters = copyFilters(in.Filters)
 	out.Regions = copyRegions(in.Regions)
 	out.Routes = append([]proto.SubnetRoute(nil), in.Routes...)
-	out.DNSRecords = copyDNSRecords(in.DNSRecords)
+	out.DNSRecords = append([]proto.DNSRecord(nil), in.DNSRecords...)
 	return out
 }
 
@@ -189,18 +189,6 @@ func copyDNS(in proto.DNSConfig) proto.DNSConfig {
 			out.Routes[i] = r
 			out.Routes[i].Servers = append([]netip.Addr(nil), r.Servers...)
 		}
-	}
-	return out
-}
-
-func copyDNSRecords(in []proto.DNSRecord) []proto.DNSRecord {
-	if in == nil {
-		return nil
-	}
-	out := make([]proto.DNSRecord, len(in))
-	for i, r := range in {
-		out[i] = r
-		out[i].Addrs = append([]netip.Addr(nil), r.Addrs...)
 	}
 	return out
 }

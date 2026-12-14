@@ -53,6 +53,8 @@ const (
 	GeneralHomeRelay byte = 2
 	// GeneralRelayAdvert 由节点上报"我可作为对等中继"，携带 region。
 	GeneralRelayAdvert byte = 4
+	// GeneralPathReport 由 agent 上报当前生效路径（类型/RTT/切换原因）。
+	GeneralPathReport byte = 5
 )
 
 // authRequest 是 AUTH 帧的内容。
@@ -195,6 +197,9 @@ type generalBody struct {
 	Code    int    `json:"code,omitempty"`
 	Message string `json:"message,omitempty"`
 	Region  uint32 `json:"region,omitempty"`
+	Kind    uint8  `json:"kind,omitempty"`
+	RTTms   uint32 `json:"rttMs,omitempty"`
+	Reason  string `json:"reason,omitempty"`
 }
 
 // relayTokenBody 是 RELAY_TOKEN 帧的 JSON 体。

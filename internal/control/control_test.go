@@ -794,7 +794,7 @@ func deltaKey(b byte) proto.NodeKey {
 
 func TestAdminRelayRegions(t *testing.T) {
 	fs := newFakeStore()
-	srv := httptest.NewServer(NewAdminHandler(fs, NewPolicyStore(), ""))
+	srv := httptest.NewServer(NewAdminHandler(fs, NewPolicyStore(), "", ""))
 	defer srv.Close()
 
 	body := strings.NewReader(`{"id":5,"name":"cn","hosts":["a:443","b:443"]}`)
@@ -828,7 +828,7 @@ func TestAdminRelayRegions(t *testing.T) {
 func TestAdminACLAndDNS(t *testing.T) {
 	fs := newFakeStore()
 	policy := NewPolicyStore()
-	srv := httptest.NewServer(NewAdminHandler(fs, policy, ""))
+	srv := httptest.NewServer(NewAdminHandler(fs, policy, "", ""))
 	defer srv.Close()
 
 	put := func(path, body string) int {
@@ -868,7 +868,7 @@ func TestAdminDevices(t *testing.T) {
 	}); err != nil {
 		t.Fatalf("seed device: %v", err)
 	}
-	srv := httptest.NewServer(NewAdminHandler(fs, NewPolicyStore(), ""))
+	srv := httptest.NewServer(NewAdminHandler(fs, NewPolicyStore(), "", ""))
 	defer srv.Close()
 
 	resp, err := http.Get(srv.URL + "/devices?net=1")
@@ -887,5 +887,62 @@ func TestAdminDevices(t *testing.T) {
 	}
 	if len(out) != 1 || !out[0].Online || len(out[0].Addrs) != 1 || out[0].Addrs[0] != "10.0.0.9" {
 		t.Fatalf("devices = %+v", out)
+	}
+}
+
+func TestAdminTokenAuth(t *testing.T) {
+	fs := newFakeStore()
+	srv := httptest.NewServer(NewAdminHandler(fs, NewPolicyStore(), "", "s3cret"))
+	defer srv.Close()
+
+	resp, err := http.Get(srv.URL + "/devices")
+	if err != nil {
+		t.Fatalf("GET: %v", err)
+	}
+	_ = resp.Body.Close()
+	if resp.StatusCode != http.StatusUnauthorized {
+		t.Fatalf("无令牌 status = %d", resp.StatusCode)
+	}
+
+	req, _ := http.NewRequest(http.MethodGet, srv.URL+"/devices", nil)
+	req.Header.Set("Authorization", "Bearer s3cret")
+	authed, err := http.DefaultClient.Do(req)
+	if err != nil {
+		t.Fatalf("authed GET: %v", err)
+	}
+	_ = authed.Body.Close()
+	if authed.StatusCode != http.StatusOK {
+		t.Fatalf("带令牌 status = %d", authed.StatusCode)
+	}
+}
+
+func TestAdminDevicesPathStatus(t *testing.T) {
+	fs := newFakeStore()
+	policy := NewPolicyStore()
+	key := deltaKey(7)
+	if err := fs.UpsertDevice(context.Background(), store.Device{NetID: 1, Key: key, Addr4: "10.0.0.7", Online: true}); err != nil {
+		t.Fatalf("seed: %v", err)
+	}
+	policy.SetPath(1, key, PathStatus{Kind: 2, RTTms: 42, Reason: "home region unavailable"})
+
+	srv := httptest.NewServer(NewAdminHandler(fs, policy, "", ""))
+	defer srv.Close()
+
+	resp, err := http.Get(srv.URL + "/devices?net=1")
+	if err != nil {
+		t.Fatalf("GET: %v", err)
+	}
+	defer func() { _ = resp.Body.Close() }()
+
+	var out []struct {
+		PathKind   uint8  `json:"pathKind"`
+		PathRTTms  uint32 `json:"pathRttMs"`
+		PathReason string `json:"pathReason"`
+	}
+	if err := json.NewDecoder(resp.Body).Decode(&out); err != nil {
+		t.Fatalf("decode: %v", err)
+	}
+	if len(out) != 1 || out[0].PathKind != 2 || out[0].PathRTTms != 42 || out[0].PathReason == "" {
+		t.Fatalf("path = %+v", out)
 	}
 }

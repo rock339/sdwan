@@ -235,6 +235,17 @@ func (c *client) AdvertiseRelay(ctx context.Context, region uint32) error {
 	return c.send(ctx, Frame{Type: FrameGeneral, Payload: body})
 }
 
+// ReportPath 上报当前生效路径（类型、RTT、最近切换原因）。
+func (c *client) ReportPath(ctx context.Context, kind uint8, rtt time.Duration, reason string) error {
+	body, err := encodeGeneral(GeneralPathReport, generalBody{
+		Kind: kind, RTTms: uint32(rtt / time.Millisecond), Reason: reason,
+	})
+	if err != nil {
+		return err
+	}
+	return c.send(ctx, Frame{Type: FrameGeneral, Payload: body})
+}
+
 // ReportHomeRelay 声明归属中继区域。
 func (c *client) ReportHomeRelay(ctx context.Context, region uint32) error {
 	body, err := encodeGeneral(GeneralHomeRelay, generalBody{Region: region})

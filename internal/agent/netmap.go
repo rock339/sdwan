@@ -207,23 +207,20 @@ func (a *agentImpl) applyPolicy(m netmap.Map) {
 		return
 	}
 
-	zone := dns.NewZone(m.DNSRecords)
 	a.mu.Lock()
-	a.answer = dns.NewResolver(zone, nil)
+	a.answer = dns.NewResolver(dns.NewZone(m.DNSRecords), nil)
 	a.mu.Unlock()
 
 	if a.cfg.DNSHostsFile == "" {
 		return
 	}
 	var buf bytes.Buffer
-	if err := dns.WriteHosts(&buf, m.DNSRecords); err != nil {
-		return
+	if dns.WriteHosts(&buf, m.DNSRecords) == nil {
+		tmp := a.cfg.DNSHostsFile + ".tmp"
+		if os.WriteFile(tmp, buf.Bytes(), 0o644) == nil {
+			_ = os.Rename(tmp, a.cfg.DNSHostsFile)
+		}
 	}
-	tmp := a.cfg.DNSHostsFile + ".tmp"
-	if err := os.WriteFile(tmp, buf.Bytes(), 0o644); err != nil {
-		return
-	}
-	_ = os.Rename(tmp, a.cfg.DNSHostsFile)
 }
 
 // ResolveDNS 用 netmap 下发的虚拟域做解析（供 CLI/测试与本地 DNS 服务复用）。
@@ -235,4 +232,34 @@ func (a *agentImpl) ResolveDNS(ctx context.Context, q dns.Query) (dns.Answer, er
 		return dns.Answer{}, dns.ErrNotFound
 	}
 	return r.Resolve(ctx, q)
+}
+
+// pathReporter 周期性上报每个对端的生效路径（类型、RTT、最近切换原因）。
+func (a *agentImpl) pathReporter(ctx context.Context) error {
+	reporter, ok := a.ctl.(interface {
+		ReportPath(context.Context, uint8, time.Duration, string) error
+	})
+	if !ok {
+		return nil
+	}
+
+	events := a.paths.Subscribe()
+	last := make(map[proto.NodeKey]string)
+	ticker := time.NewTicker(5 * time.Second)
+	defer ticker.Stop()
+
+	for {
+		select {
+		case <-ctx.Done():
+			return ctx.Err()
+		case ev := <-events:
+			last[ev.Peer] = ev.Reason
+		case <-ticker.C:
+			for _, peer := range a.peerKeys() {
+				if p, ok := a.paths.Active(peer); ok {
+					_ = reporter.ReportPath(ctx, uint8(p.Kind), p.RTT, last[peer])
+				}
+			}
+		}
+	}
 }

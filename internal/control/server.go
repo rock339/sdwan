@@ -391,6 +391,15 @@ func (s *server) handleFrame(_ context.Context, pc *peerConn, f Frame) error {
 			region := body.Region
 			s.withMember(pc, func(m *member) { m.region = region })
 			s.bumpAndBroadcast(pc.netID)
+		case GeneralPathReport:
+			sink, ok := s.deps.Policy.(interface {
+				SetPath(uint32, proto.NodeKey, PathStatus)
+			})
+			if ok {
+				sink.SetPath(pc.netID, pc.key, PathStatus{
+					Kind: body.Kind, RTTms: body.RTTms, Reason: body.Reason, At: time.Now().Unix(),
+				})
+			}
 		case GeneralRelayAdvert:
 			region := body.Region
 			s.withMember(pc, func(m *member) {

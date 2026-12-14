@@ -33,25 +33,30 @@
 | 包 | 预算 | 当前 |
 | --- | --- | --- |
 | `internal/tunnel` | 1200 | 1081 |
-| `internal/control` | 1550 | 1485 |
+| `internal/control` | 1650 | 1577 |
 | `internal/path` | 700 | 650 |
-| `internal/agent` | 1250 | 1204 |
+| `internal/agent` | 1250 | 1228 |
 | `internal/store`（含 `sqlite` 子包） | 400 | 368 |
-| `internal/platform` | 500 | 411 |
+| `internal/platform` | 500 | 403 |
 | `internal/netmap` | 260 | 193 |
 | `internal/token` | 120 | 83 |
 | `internal/relay` | 520 | 452 |
 | `internal/proto` | 80 | 75 |
-| `internal/acl` | 160 | 131 |
-| `internal/dns` | 120 | 96 |
+| `internal/acl` | 160 | 126 |
+| `internal/dns` | 120 | 93 |
 | `internal/compat` | 40 | 10 |
 | `internal/control/policy` | 40 | 3 |
 | `cmd/agent` | 150 | 136 |
-| `cmd/control` | 130 | 110 |
+| `cmd/control` | 130 | 118 |
 | `cmd/relay` | 90 | 75 |
-| **合计** | **6620** | **6603** |
+| **合计** | **6700** | **6670** |
 
-本轮（Web 控制台）Go 侧只加 `/devices` JSON 与静态托管（约 25 行）；为守住余量先精简旧代码 14 行
+本轮（路径遥测 + REST 认证）新增 agent 侧路径上报（约 30 行）、control 遥测仓库与
+`/devices` 路径字段（约 45 行）、管理 REST 常量时间令牌认证（约 25 行）；先精简旧代码约 24 行
+（重复 DNS 记录拷贝、`netQuery`、MSS 规则拼装、设备构造等），合计预算 6620→**6700**（余 30），
+`control` 单项 1550→1650。
+
+上一轮（Web 控制台）Go 侧只加 `/devices` JSON 与静态托管（约 25 行）；为守住余量先精简旧代码 14 行
 （ACL 冗余版本字段、DNS 未用上游字段、`platform.OuterMTU`、设备响应构造），
 合计预算由 6600 微调至 **6620**（余 17 行），前端 HTML/CSS/JS 不计入 Go 代码预算。
 

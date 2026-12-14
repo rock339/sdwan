@@ -12,6 +12,7 @@
 | `-storage` | `sdwan.db` | SQLite 数据库文件（单写契约） |
 | `-token-key` | `token.key` | 中继令牌签名私钥；不存在则生成，并把公钥写入 `token.key.pub` |
 | `-web-root` | `web` | Web 控制台静态目录；空字符串关闭 |
+| `-admin-token` | 空 | 管理 REST 与控制台访问令牌；非空时要求 `Authorization: Bearer <token>`（常量时间比较） |
 
 > 平台说明：`control` 依赖 SQLite 驱动，**不在 mips/mipsle 上构建**（build tag 排除）；
 > OpenWrt 上只部署 `agent`/`relay`。
@@ -47,22 +48,27 @@ curl 'http://127.0.0.1:8080/dns?net=1'
 ```
 
 返回：`PUT` 成功为 `204 No Content`；`GET` 返回 `[{"ID":1,"Name":"home","Hosts":[...]}]`。
-该接口未做认证，生产需置于内网/TLS/认证代理之后。
+配置 `-admin-token` 后，所有管理接口（含静态页）都需要
+`Authorization: Bearer <token>`；未配置则不鉴权，仅建议内网使用。
+
+```bash
+curl -H 'Authorization: Bearer s3cret' http://127.0.0.1:8080/devices?net=1
+```
 
 ### Web 控制台
 
 `control` 在同一个管理端口上托管 `web/` 静态页（Vue 3 + 原生 JS + 手写 CSS，无构建步骤）：
 
 - 概览：节点总数/在线数、中继区域、策略条目统计；
-- 设备：节点公钥前缀、虚拟地址、在线状态；
+- 设备：节点公钥前缀、虚拟地址、在线状态、当前路径类型（直连/对等中继/区域中继）、RTT、最近切换原因；
 - ACL / DNS：在线编辑并通过上述 REST 下发。
 
 访问 `http://<admin-listen>/`。Vue 3 由 CDN 引入；离线环境请把 `vue.global.prod.js` 放到
 `web/` 并改 `index.html` 的脚本引用。界面遵循 `frontend-ui-spec` 的 `--ds-*` 变量与禁用项
 （无玻璃拟态/装饰性渐变/3D）。
 
-限制：节点的实时路径类型（直连/对等中继/区域中继）尚未上报到控制面，界面以连接状态与
-中继区域展示，路径列显示占位符。
+路径遥测由 agent 每 5 秒上报（当前生效路径、RTT、最近切换原因），control 汇总后在
+`/devices` 与设备表中展示。控制台顶栏可填写并保存管理令牌（存于浏览器 localStorage）。
 
 ## relay（区域中继）
 

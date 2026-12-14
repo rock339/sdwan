@@ -11,7 +11,13 @@
   const { createApp, ref, computed, onMounted } = Vue;
 
   async function api(path, options) {
-    const resp = await fetch(API + path, options);
+    const opts = Object.assign({}, options);
+    const token = localStorage.getItem("ds-token") || "";
+    if (token) {
+      opts.headers = Object.assign({}, opts.headers, { Authorization: "Bearer " + token });
+    }
+    const resp = await fetch(API + path, opts);
+    if (resp.status === 401) throw new Error("未授权：请填写管理令牌");
     if (!resp.ok) throw new Error(path + " -> HTTP " + resp.status);
     const type = resp.headers.get("content-type") || "";
     return type.includes("application/json") ? resp.json() : null;
@@ -28,15 +34,26 @@
       const aclText = ref("[]");
       const dnsRows = ref([]);
       const status = ref("");
+      const token = ref(localStorage.getItem("ds-token") || "");
+      const KIND = { 0: "直连", 1: "对等中继", 2: "区域中继" };
+      const kindLabel = (k) => KIND[k] || "—";
       const statusKind = ref("info");
 
       const online = computed(() => devices.value.filter((d) => d.online).length);
+      const directCount = computed(() => devices.value.filter((d) => d.online && d.pathKind === 0).length);
+      const relayCount = computed(() => devices.value.filter((d) => d.online && d.pathKind > 0).length);
       const tabs = [
         ["overview", "概览"],
         ["devices", "设备"],
         ["acl", "ACL"],
         ["dns", "DNS"],
       ];
+
+      function saveToken() {
+        localStorage.setItem("ds-token", token.value);
+        say("令牌已保存");
+        loadAll();
+      }
 
       function setTheme(next) {
         theme.value = next;
@@ -130,7 +147,8 @@
 
       return {
         tab, tabs, theme, setTheme, devices, regions, aclCount, dnsCount,
-        aclText, dnsRows, status, statusKind, online,
+        aclText, dnsRows, status, statusKind, online, token, saveToken,
+        directCount, relayCount, kindLabel,
         loadAll, saveACL, saveDNS, addRow, removeRow,
       };
     },
@@ -143,6 +161,8 @@
         :aria-selected="tab === id" @click="tab = id">{{ label }}</button>
     </nav>
     <span class="spacer"></span>
+    <input class="field token-field" v-model="token" placeholder="管理令牌" aria-label="管理令牌" />
+    <button class="btn" @click="saveToken">保存令牌</button>
     <button class="icon-btn" :aria-label="theme === 'dark' ? '切换到浅色' : '切换到深色'"
       @click="setTheme(theme === 'dark' ? 'light' : 'dark')">{{ theme === 'dark' ? '浅色' : '深色' }}</button>
     <button class="btn" @click="loadAll">刷新</button>
@@ -166,6 +186,10 @@
           <span class="metric-value">{{ regions.length }}</span>
         </article></div>
         <div class="metric-card-support"><article class="metric-card">
+          <span class="metric-label">路径分布（直连 / 中继）</span>
+          <span class="metric-value">{{ directCount }} / {{ relayCount }}</span>
+        </article></div>
+        <div class="metric-card-support"><article class="metric-card">
           <span class="metric-label">策略条目（ACL / DNS）</span>
           <span class="metric-value">{{ aclCount }} / {{ dnsCount }}</span>
         </article></div>
@@ -185,22 +209,24 @@
           </tbody>
         </table>
         <p class="hint" style="margin-top: var(--ds-space-3)">
-          路径类型（直连/对等中继/区域中继）遥测尚未接入控制面，当前以连接状态与中继区域展示。
+          路径类型由 agent 每 5 秒上报（直连/对等中继/区域中继），含 RTT 与最近切换原因。
         </p>
       </div>
     </section>
 
     <section v-if="tab === 'devices'" class="module card">
       <table class="data">
-        <thead><tr><th>节点公钥</th><th>虚拟地址</th><th>状态</th><th>路径</th></tr></thead>
+        <thead><tr><th>节点公钥</th><th>虚拟地址</th><th>状态</th><th>路径</th><th class="num">RTT</th><th>最近切换原因</th></tr></thead>
         <tbody>
           <tr v-for="d in devices" :key="d.id">
             <td class="mono">{{ d.key }}…</td>
             <td class="mono">{{ (d.addrs || []).join('，') || '—' }}</td>
             <td><span class="badge" :data-state="d.online ? 'online' : 'offline'">{{ d.online ? '在线' : '离线' }}</span></td>
-            <td class="hint">—</td>
+            <td>{{ kindLabel(d.pathKind) }}</td>
+            <td class="num">{{ d.pathRttMs ? d.pathRttMs + ' ms' : '—' }}</td>
+            <td class="hint">{{ d.pathReason || '—' }}</td>
           </tr>
-          <tr v-if="!devices.length"><td colspan="4" class="hint">暂无设备</td></tr>
+          <tr v-if="!devices.length"><td colspan="6" class="hint">暂无设备</td></tr>
         </tbody>
       </table>
     </section>
