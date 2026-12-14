@@ -7,6 +7,7 @@ import (
 	"errors"
 	"net"
 	"net/netip"
+	"sync"
 	"testing"
 	"time"
 
@@ -21,8 +22,10 @@ import (
 
 // fakeStore 是 Store 的测试替身：只按节点公钥存设备，忽略多网络隔离。
 type fakeStore struct {
+	mu       sync.Mutex
 	networks map[uint32]store.Network
 	devices  map[proto.NodeKey]store.Device
+	revoked  map[proto.NodeKey]bool
 }
 
 func newFakeStore() *fakeStore {
@@ -31,10 +34,13 @@ func newFakeStore() *fakeStore {
 			1: {ID: 1, Name: "net1", DHCPv4: "10.0.0.0/24", DHCPv6: "fd00::/64"},
 		},
 		devices: make(map[proto.NodeKey]store.Device),
+		revoked: make(map[proto.NodeKey]bool),
 	}
 }
 
 func (f *fakeStore) Network(_ context.Context, id uint32) (store.Network, error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
 	n, ok := f.networks[id]
 	if !ok {
 		return store.Network{}, errors.New("network not found")
@@ -42,7 +48,20 @@ func (f *fakeStore) Network(_ context.Context, id uint32) (store.Network, error)
 	return n, nil
 }
 
+func (f *fakeStore) NetworkByName(_ context.Context, name string) (store.Network, error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	for _, n := range f.networks {
+		if n.Name == name {
+			return n, nil
+		}
+	}
+	return store.Network{}, errors.New("network not found")
+}
+
 func (f *fakeStore) DeviceByKey(_ context.Context, _ uint32, key proto.NodeKey) (store.Device, error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
 	d, ok := f.devices[key]
 	if !ok {
 		return store.Device{}, errors.New("device not found")
@@ -50,18 +69,51 @@ func (f *fakeStore) DeviceByKey(_ context.Context, _ uint32, key proto.NodeKey) 
 	return d, nil
 }
 
+func (f *fakeStore) Devices(_ context.Context, _ uint32) ([]store.Device, error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	out := make([]store.Device, 0, len(f.devices))
+	for _, d := range f.devices {
+		out = append(out, d)
+	}
+	return out, nil
+}
+
 func (f *fakeStore) UpsertDevice(_ context.Context, d store.Device) error {
+	f.mu.Lock()
+	defer f.mu.Unlock()
 	f.devices[d.Key] = d
 	return nil
 }
 
 func (f *fakeStore) Routes(context.Context, uint32) ([]store.Route, error) { return nil, nil }
 
+func (f *fakeStore) Revoke(_ context.Context, _ uint32, key proto.NodeKey) error {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	if _, ok := f.devices[key]; !ok {
+		return errors.New("device not found")
+	}
+	f.revoked[key] = true
+	return nil
+}
+
+func (f *fakeStore) Revoked(_ context.Context, _ uint32) ([]proto.NodeKey, error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	out := make([]proto.NodeKey, 0, len(f.revoked))
+	for k := range f.revoked {
+		out = append(out, k)
+	}
+	return out, nil
+}
+
 func (f *fakeStore) Close() error { return nil }
 
 type testEnv struct {
 	url      string
 	verifier token.Verifier
+	store    *fakeStore
 	ctx      context.Context
 }
 
@@ -95,6 +147,7 @@ func newTestEnv(t *testing.T) *testEnv {
 	return &testEnv{
 		url:      "ws://" + ln.Addr().String(),
 		verifier: token.NewVerifier(pub),
+		store:    fs,
 		ctx:      ctx,
 	}
 }
@@ -115,6 +168,13 @@ func nodeKeypair(t *testing.T, seed byte) (priv, pub proto.NodeKey) {
 // newClient 启动一个已认证的客户端，返回其具体类型以便断言内部状态。
 func (e *testEnv) newClient(t *testing.T, seed byte) (*client, proto.NodeKey) {
 	t.Helper()
+	c, node, _ := e.newClientFull(t, seed, "1")
+	return c, node
+}
+
+// newClientFull 额外返回机器私钥与网络名，便于构造原始 AUTH 帧。
+func (e *testEnv) newClientFull(t *testing.T, seed byte, network string) (*client, proto.NodeKey, ed25519.PrivateKey) {
+	t.Helper()
 
 	machinePub, machinePriv, err := ed25519.GenerateKey(rand.Reader)
 	if err != nil {
@@ -124,7 +184,7 @@ func (e *testEnv) newClient(t *testing.T, seed byte) (*client, proto.NodeKey) {
 
 	c, err := NewClientWithSigner(ClientConfig{
 		URL:        e.url,
-		Network:    "1",
+		Network:    network,
 		MachineKey: proto.MachineKey(machinePub),
 		NodeKey:    nodePub,
 	}, machinePriv)
@@ -139,7 +199,7 @@ func (e *testEnv) newClient(t *testing.T, seed byte) (*client, proto.NodeKey) {
 		_ = impl.Close()
 		cancel()
 	})
-	return impl, nodePub
+	return impl, nodePub, machinePriv
 }
 
 func waitNetmap(t *testing.T, c *client, timeout time.Duration, cond func(netmap.Map) bool) netmap.Map {
@@ -293,8 +353,8 @@ func TestNewClientRejectsBadConfig(t *testing.T) {
 	if _, err := NewClientWithSigner(ClientConfig{URL: "", Network: "1"}, priv); !errors.Is(err, ErrInvalidConfig) {
 		t.Fatalf("空 URL err = %v", err)
 	}
-	if _, err := NewClientWithSigner(ClientConfig{URL: "ws://x", Network: "net1"}, priv); !errors.Is(err, ErrInvalidConfig) {
-		t.Fatalf("非数字网络 err = %v", err)
+	if _, err := NewClientWithSigner(ClientConfig{URL: "ws://x", Network: ""}, priv); !errors.Is(err, ErrInvalidConfig) {
+		t.Fatalf("空网络名 err = %v", err)
 	}
 }
 
@@ -417,4 +477,129 @@ func TestServerRejectsReplayedNonce(t *testing.T) {
 	if err != nil || f.Type != FrameGeneral || sub != GeneralAuthError {
 		t.Fatalf("重放应返回通用错误帧，得到 type=%v err=%v", f.Type, err)
 	}
+}
+
+func TestNetworkByName(t *testing.T) {
+	e := newTestEnv(t)
+	c, node, _ := e.newClientFull(t, 81, "net1")
+
+	m := waitNetmap(t, c, 3*time.Second, nil)
+	if m.Self.Key != node {
+		t.Fatalf("Self.Key 不匹配")
+	}
+	if len(m.Self.Addrs) == 0 || m.Self.Addrs[0].String() != "10.0.0.1/32" {
+		t.Fatalf("按名解析后未分配地址: %+v", m.Self.Addrs)
+	}
+}
+
+func TestUnknownNetworkRejected(t *testing.T) {
+	e := newTestEnv(t)
+	c, _, _ := e.newClientFull(t, 83, "missing-net")
+
+	select {
+	case m := <-c.Netmap():
+		t.Fatalf("未知网络不应下发视图: %+v", m)
+	case <-time.After(400 * time.Millisecond):
+	}
+}
+
+func TestRegistrySeededFromStore(t *testing.T) {
+	e := newTestEnv(t)
+	_, ghost := nodeKeypair(t, 71)
+	if err := e.store.UpsertDevice(context.Background(), store.Device{
+		NetID: 1, Key: ghost, Addr4: "10.0.0.99",
+	}); err != nil {
+		t.Fatalf("seed device: %v", err)
+	}
+
+	c, node := e.newClient(t, 73)
+	m := waitNetmap(t, c, 3*time.Second, func(m netmap.Map) bool {
+		_, ok := peerOf(m, ghost)
+		return ok
+	})
+
+	p, _ := peerOf(m, ghost)
+	if p.Online {
+		t.Fatal("未连接的预置成员应为离线")
+	}
+	if len(p.Addrs) != 1 || p.Addrs[0].String() != "10.0.0.99/32" {
+		t.Fatalf("预置成员地址 = %+v", p.Addrs)
+	}
+	// 新成员不得复用已持久化的地址。
+	if m.Self.Addrs[0].String() == "10.0.0.99/32" || m.Self.Key != node {
+		t.Fatalf("地址分配冲突: %+v", m.Self)
+	}
+}
+
+func TestRevocationRemovesPeer(t *testing.T) {
+	e := newTestEnv(t)
+	ctx := context.Background()
+
+	c1, _ := e.newClient(t, 91)
+	waitNetmap(t, c1, 3*time.Second, nil)
+
+	c2, node2 := e.newClient(t, 93)
+	waitNetmap(t, c2, 3*time.Second, nil)
+	waitNetmap(t, c1, 3*time.Second, func(m netmap.Map) bool {
+		_, ok := peerOf(m, node2)
+		return ok
+	})
+
+	if err := e.store.Revoke(ctx, 1, node2); err != nil {
+		t.Fatalf("Revoke: %v", err)
+	}
+
+	// 吊销应在数秒内经 netmap 增量删除生效。
+	waitNetmap(t, c1, 4*time.Second, func(m netmap.Map) bool {
+		_, ok := peerOf(m, node2)
+		return !ok
+	})
+}
+
+func TestRevokedNodeCannotReauth(t *testing.T) {
+	e := newTestEnv(t)
+	ctx, cancel := context.WithTimeout(context.Background(), 8*time.Second)
+	defer cancel()
+
+	c, node, machinePriv := e.newClientFull(t, 95, "1")
+	waitNetmap(t, c, 3*time.Second, nil)
+
+	if err := e.store.Revoke(context.Background(), 1, node); err != nil {
+		t.Fatalf("Revoke: %v", err)
+	}
+
+	// 用相同身份新建连接：认证必须被拒（令牌停发）。
+	deadline := time.Now().Add(5 * time.Second)
+	for time.Now().Before(deadline) {
+		conn, _, err := websocket.Dial(ctx, e.url, nil)
+		if err != nil {
+			t.Fatalf("Dial: %v", err)
+		}
+		req := newAuthRequest(1, "1", machinePriv, node, 0)
+		raw, err := encodeFrame(Frame{Type: FrameAuth, Payload: encodeAuth(req)})
+		if err != nil {
+			t.Fatalf("encodeFrame: %v", err)
+		}
+		if err := conn.Write(ctx, websocket.MessageBinary, raw); err != nil {
+			_ = conn.Close(websocket.StatusNormalClosure, "")
+			continue
+		}
+		_, data, err := conn.Read(ctx)
+		_ = conn.Close(websocket.StatusNormalClosure, "")
+		if err != nil {
+			continue
+		}
+		f, err := decodeFrame(data)
+		if err != nil {
+			t.Fatalf("decodeFrame: %v", err)
+		}
+		if f.Type == FrameGeneral {
+			sub, _, err := decodeGeneral(f.Payload)
+			if err == nil && sub == GeneralAuthError {
+				return // 认证被拒，符合预期
+			}
+		}
+		time.Sleep(100 * time.Millisecond)
+	}
+	t.Fatal("被吊销节点仍能认证")
 }

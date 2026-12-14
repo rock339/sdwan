@@ -187,3 +187,35 @@ func TestCurrentReturnsDeepCopy(t *testing.T) {
 		t.Fatalf("内部 DNS 被外部修改: %+v", fresh.DNS)
 	}
 }
+
+func TestApplyIncrementalRemove(t *testing.T) {
+	a := NewApplier()
+	if err := a.Apply(Update{Full: true, Map: Map{
+		Version: 1,
+		Peers:   []proto.Peer{peerWith(2, "10.0.0.2/32"), peerWith(3, "10.0.0.3/32"), peerWith(4, "10.0.0.4/32")},
+	}}); err != nil {
+		t.Fatalf("full: %v", err)
+	}
+
+	// 吊销 3 号：增量只带 Removed，不带 Peers。
+	if err := a.Apply(Update{Base: 1, Map: Map{Version: 2}, Removed: []proto.NodeKey{key(3)}}); err != nil {
+		t.Fatalf("remove: %v", err)
+	}
+	got := a.Current()
+	if got.Version != 2 || len(got.Peers) != 2 {
+		t.Fatalf("版本/成员数 = %d/%d", got.Version, len(got.Peers))
+	}
+	for _, p := range got.Peers {
+		if p.Key == key(3) {
+			t.Fatal("被吊销成员仍存在")
+		}
+	}
+
+	// 删除不存在的成员不应报错。
+	if err := a.Apply(Update{Base: 2, Map: Map{Version: 3}, Removed: []proto.NodeKey{key(9)}}); err != nil {
+		t.Fatalf("remove missing: %v", err)
+	}
+	if len(a.Current().Peers) != 2 {
+		t.Fatal("成员数不应变化")
+	}
+}

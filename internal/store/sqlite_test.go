@@ -216,3 +216,88 @@ func TestConcurrentUpserts(t *testing.T) {
 		t.Fatalf("并发写失败: %v", err)
 	}
 }
+
+func TestNetworkByName(t *testing.T) {
+	s, _ := openTemp(t)
+	seedNetwork(t, s)
+
+	got, err := s.NetworkByName(context.Background(), "net1")
+	if err != nil {
+		t.Fatalf("NetworkByName: %v", err)
+	}
+	if got.ID != 1 || got.DHCPv6 != "fd00::/64" {
+		t.Fatalf("network = %+v", got)
+	}
+	if _, err := s.NetworkByName(context.Background(), "missing"); !errors.Is(err, ErrNotFound) {
+		t.Fatalf("err = %v, want ErrNotFound", err)
+	}
+}
+
+func TestDevicesList(t *testing.T) {
+	s, _ := openTemp(t)
+	ctx := context.Background()
+
+	if got, err := s.Devices(ctx, 1); err != nil || len(got) != 0 {
+		t.Fatalf("空网络 devices = %v, err = %v", got, err)
+	}
+
+	for _, d := range []Device{
+		{NetID: 1, Key: nodeKey(2), Addr4: "10.0.0.2"},
+		{NetID: 1, Key: nodeKey(1), Addr4: "10.0.0.1"},
+		{NetID: 2, Key: nodeKey(3), Addr4: "10.1.0.1"},
+	} {
+		if err := s.UpsertDevice(ctx, d); err != nil {
+			t.Fatalf("UpsertDevice: %v", err)
+		}
+	}
+
+	got, err := s.Devices(ctx, 1)
+	if err != nil {
+		t.Fatalf("Devices: %v", err)
+	}
+	if len(got) != 2 {
+		t.Fatalf("devices = %d, want 2", len(got))
+	}
+	if got[0].Addr4 != "10.0.0.1" || got[1].Addr4 != "10.0.0.2" {
+		t.Fatalf("排序错误: %+v", got)
+	}
+}
+
+func TestRevokePersists(t *testing.T) {
+	s, path := openTemp(t)
+	ctx := context.Background()
+
+	dev := Device{NetID: 1, Key: nodeKey(5), Addr4: "10.0.0.5", Online: true}
+	if err := s.UpsertDevice(ctx, dev); err != nil {
+		t.Fatalf("UpsertDevice: %v", err)
+	}
+	if err := s.Revoke(ctx, 1, nodeKey(5)); err != nil {
+		t.Fatalf("Revoke: %v", err)
+	}
+	if err := s.Revoke(ctx, 1, nodeKey(5)); err != nil {
+		t.Fatalf("重复吊销应幂等: %v", err)
+	}
+	if err := s.Revoke(ctx, 1, nodeKey(6)); !errors.Is(err, ErrNotFound) {
+		t.Fatalf("未知设备 err = %v, want ErrNotFound", err)
+	}
+
+	revoked, err := s.Revoked(ctx, 1)
+	if err != nil {
+		t.Fatalf("Revoked: %v", err)
+	}
+	if len(revoked) != 1 || revoked[0] != nodeKey(5) {
+		t.Fatalf("revoked = %x", revoked)
+	}
+
+	// 重启后吊销状态仍在。
+	_ = s.Close()
+	s2, err := Open(path)
+	if err != nil {
+		t.Fatalf("reopen: %v", err)
+	}
+	defer func() { _ = s2.Close() }()
+	again, err := s2.(*sqliteStore).Revoked(ctx, 1)
+	if err != nil || len(again) != 1 {
+		t.Fatalf("重开后 revoked = %v, err = %v", again, err)
+	}
+}

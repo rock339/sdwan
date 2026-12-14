@@ -41,8 +41,10 @@ const (
 	authLabel   = "SD-AUTH-v1"
 	keyRotLabel = "SD-KEY-v1"
 
-	// authLen 是 AUTH 载荷固定长度。
-	authLen = 2 + 4 + 4 + 8 + authNonceLen + 32 + 32 + 8 + ed25519.SignatureSize
+	// authFixedLen 是 AUTH 载荷固定部分长度（之后是变长网络名与签名）。
+	authFixedLen = 2 + 4 + 4 + 8 + authNonceLen + 32 + 32 + 8
+	// maxNetNameLen 是网络名长度上限。
+	maxNetNameLen = 255
 )
 
 // GENERAL 帧的子类型。
@@ -52,7 +54,9 @@ const (
 	GeneralProbe     byte = 3
 )
 
-// authRequest 是 AUTH 帧的内容。NetID 由 ClientConfig.Network 解析而来。
+// authRequest 是 AUTH 帧的内容。
+// NetName 是网络名（ClientConfig.Network）；NetID 是它的数字形式，
+// 两者都参与签名：服务端优先用 NetID，否则按名解析（T2.4）。
 type authRequest struct {
 	Version   uint16
 	Caps      uint32
@@ -62,12 +66,13 @@ type authRequest struct {
 	Machine   proto.MachineKey
 	Node      proto.NodeKey
 	NetmapVer uint64
+	NetName   string
 	Signature []byte
 }
 
 // signedBytes 返回被签名的规范字节串（不含签名本身）。
 func (a authRequest) signedBytes() []byte {
-	out := make([]byte, 0, len(authLabel)+authLen-ed25519.SignatureSize)
+	out := make([]byte, 0, len(authLabel)+authFixedLen+2+len(a.NetName))
 	out = append(out, authLabel...)
 	var num [8]byte
 	binary.BigEndian.PutUint16(num[:2], a.Version)
@@ -83,7 +88,10 @@ func (a authRequest) signedBytes() []byte {
 	out = append(out, a.Node[:]...)
 	binary.BigEndian.PutUint64(num[:8], a.NetmapVer)
 	out = append(out, num[:8]...)
-	return out
+	name := []byte(a.NetName)
+	binary.BigEndian.PutUint16(num[:2], uint16(len(name)))
+	out = append(out, num[:2]...)
+	return append(out, name...)
 }
 
 func (a *authRequest) sign(priv ed25519.PrivateKey) {
@@ -102,7 +110,11 @@ func (a authRequest) verify() error {
 }
 
 func encodeAuth(a authRequest) []byte {
-	out := make([]byte, authLen)
+	name := []byte(a.NetName)
+	if len(name) > maxNetNameLen {
+		name = name[:maxNetNameLen]
+	}
+	out := make([]byte, authFixedLen+2+len(name)+ed25519.SignatureSize)
 	binary.BigEndian.PutUint16(out[0:2], a.Version)
 	binary.BigEndian.PutUint32(out[2:6], a.Caps)
 	binary.BigEndian.PutUint32(out[6:10], a.NetID)
@@ -111,13 +123,15 @@ func encodeAuth(a authRequest) []byte {
 	copy(out[34:66], a.Machine[:])
 	copy(out[66:98], a.Node[:])
 	binary.BigEndian.PutUint64(out[98:106], a.NetmapVer)
-	copy(out[106:], a.Signature)
+	binary.BigEndian.PutUint16(out[106:108], uint16(len(name)))
+	copy(out[108:], name)
+	copy(out[108+len(name):], a.Signature)
 	return out
 }
 
 func decodeAuth(b []byte) (authRequest, error) {
 	var a authRequest
-	if len(b) != authLen {
+	if len(b) < authFixedLen+2+ed25519.SignatureSize {
 		return a, ErrBadAuthPayload
 	}
 	a.Version = binary.BigEndian.Uint16(b[0:2])
@@ -128,16 +142,25 @@ func decodeAuth(b []byte) (authRequest, error) {
 	copy(a.Machine[:], b[34:66])
 	copy(a.Node[:], b[66:98])
 	a.NetmapVer = binary.BigEndian.Uint64(b[98:106])
-	a.Signature = append([]byte(nil), b[106:]...)
+	nameLen := int(binary.BigEndian.Uint16(b[106:108]))
+	if len(b) != authFixedLen+2+nameLen+ed25519.SignatureSize {
+		return a, ErrBadAuthPayload
+	}
+	if nameLen > maxNetNameLen {
+		return a, ErrBadAuthPayload
+	}
+	a.NetName = string(b[108 : 108+nameLen])
+	a.Signature = append([]byte(nil), b[108+nameLen:]...)
 	return a, nil
 }
 
 // newAuthRequest 生成一个带随机 nonce 的 AUTH 请求。
-func newAuthRequest(netID uint32, machine ed25519.PrivateKey, node proto.NodeKey, version uint64) authRequest {
+func newAuthRequest(netID uint32, netName string, machine ed25519.PrivateKey, node proto.NodeKey, version uint64) authRequest {
 	pub := machine.Public().(ed25519.PublicKey)
 	a := authRequest{
 		Version:   AuthVersion,
 		NetID:     netID,
+		NetName:   netName,
 		Timestamp: time.Now().Unix(),
 		NetmapVer: version,
 		Node:      node,

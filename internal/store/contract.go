@@ -35,10 +35,21 @@ type Route struct {
 }
 
 // Store 是存储契约；一个 DSN 只允许一个写进程。
+// 本次为 T2.4/T7.3 补齐"按名查网络"与"成员列举"两项能力（均为新增方法）。
 type Store interface {
 	Network(ctx context.Context, id uint32) (Network, error)
+	NetworkByName(ctx context.Context, name string) (Network, error)
 	DeviceByKey(ctx context.Context, netID uint32, key proto.NodeKey) (Device, error)
+	// Devices 列出一个网络的全部设备（含吊销的，由调用方过滤）。
+	Devices(ctx context.Context, netID uint32) ([]Device, error)
 	UpsertDevice(ctx context.Context, d Device) error
 	Routes(ctx context.Context, netID uint32) ([]Route, error)
 	Close() error
+}
+
+// Revoker 是 Store 的可选能力：吊销设备并列出已吊销节点。
+// 独立成接口，避免强制所有后端实现吊销语义（T2.3）。
+type Revoker interface {
+	Revoke(ctx context.Context, netID uint32, key proto.NodeKey) error
+	Revoked(ctx context.Context, netID uint32) ([]proto.NodeKey, error)
 }

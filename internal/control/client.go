@@ -67,9 +67,13 @@ func NewClientWithSigner(cfg ClientConfig, machine ed25519.PrivateKey) (Client, 
 	if len(machine) != ed25519.PrivateKeySize {
 		return nil, ErrInvalidConfig
 	}
-	netID, err := strconv.ParseUint(cfg.Network, 10, 32)
-	if err != nil {
-		return nil, fmt.Errorf("%w: network %q 不是数字 ID", ErrInvalidConfig, cfg.Network)
+	if cfg.Network == "" {
+		return nil, fmt.Errorf("%w: 网络名为空", ErrInvalidConfig)
+	}
+	// 网络名可以是数字 ID，也可以是名称；后者由服务端按名解析（T2.4）。
+	var netID uint64
+	if v, err := strconv.ParseUint(cfg.Network, 10, 32); err == nil {
+		netID = v
 	}
 	if cfg.NodeKey == (proto.NodeKey{}) {
 		return nil, fmt.Errorf("%w: 节点公钥为空", ErrInvalidConfig)
@@ -162,7 +166,7 @@ func (c *client) runOnce(ctx context.Context, onConnected func()) error {
 }
 
 func (c *client) sendAuth(ctx context.Context) error {
-	req := newAuthRequest(c.netID, c.machine, c.node, c.applier.Current().Version)
+	req := newAuthRequest(c.netID, c.cfg.Network, c.machine, c.node, c.applier.Current().Version)
 	return c.send(ctx, Frame{Type: FrameAuth, Payload: encodeAuth(req)})
 }
 

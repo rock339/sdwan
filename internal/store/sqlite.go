@@ -52,6 +52,11 @@ CREATE TABLE IF NOT EXISTS routes (
 CREATE INDEX IF NOT EXISTS idx_devices_net ON devices (net_id);
 CREATE INDEX IF NOT EXISTS idx_routes_net ON routes (net_id);
 `,
+	// v2：设备吊销标记（T2.3）。新增列而非改建表，保证存量库增量升级。
+	`
+ALTER TABLE devices ADD COLUMN revoked INTEGER NOT NULL DEFAULT 0;
+CREATE INDEX IF NOT EXISTS idx_devices_revoked ON devices (net_id, revoked);
+`,
 }
 
 type sqliteStore struct {
@@ -204,6 +209,97 @@ func (s *sqliteStore) Routes(ctx context.Context, netID uint32) ([]Route, error)
 		r.NetID = uint32(net)
 		r.Priority = int(prio)
 		out = append(out, r)
+	}
+	return out, rows.Err()
+}
+
+// NetworkByName 按网络名查找网络。
+func (s *sqliteStore) NetworkByName(ctx context.Context, name string) (Network, error) {
+	var (
+		n   Network
+		net int64
+	)
+	err := s.db.QueryRowContext(ctx,
+		"SELECT id, name, dhcp_v4, dhcp_v6 FROM networks WHERE name = ?", name).
+		Scan(&net, &n.Name, &n.DHCPv4, &n.DHCPv6)
+	if errors.Is(err, sql.ErrNoRows) {
+		return Network{}, ErrNotFound
+	}
+	if err != nil {
+		return Network{}, err
+	}
+	n.ID = uint32(net)
+	return n, nil
+}
+
+// Devices 列出一个网络的全部设备（含已吊销），按地址排序保证输出稳定。
+func (s *sqliteStore) Devices(ctx context.Context, netID uint32) ([]Device, error) {
+	rows, err := s.db.QueryContext(ctx,
+		`SELECT id, net_id, node_key, vmac, addr4, addr6, online
+		 FROM devices WHERE net_id = ? ORDER BY addr4, id`, netID)
+	if err != nil {
+		return nil, err
+	}
+	defer func() { _ = rows.Close() }()
+
+	var out []Device
+	for rows.Next() {
+		var (
+			id, net, online int64
+			nodeKey, vmac   []byte
+			addr4, addr6    string
+		)
+		if err := rows.Scan(&id, &net, &nodeKey, &vmac, &addr4, &addr6, &online); err != nil {
+			return nil, err
+		}
+		var d Device
+		d.ID = uint64(id)
+		d.NetID = uint32(net)
+		copy(d.Key[:], nodeKey)
+		copy(d.VMAC[:], vmac)
+		d.Addr4 = addr4
+		d.Addr6 = addr6
+		d.Online = online != 0
+		out = append(out, d)
+	}
+	return out, rows.Err()
+}
+
+// Revoke 把设备标记为吊销；设备不存在时返回 ErrNotFound。
+func (s *sqliteStore) Revoke(ctx context.Context, netID uint32, key proto.NodeKey) error {
+	res, err := s.db.ExecContext(ctx,
+		"UPDATE devices SET revoked = 1, online = 0 WHERE net_id = ? AND node_key = ?", netID, key[:])
+	if err != nil {
+		return err
+	}
+	n, err := res.RowsAffected()
+	if err != nil {
+		return err
+	}
+	if n == 0 {
+		return ErrNotFound
+	}
+	return nil
+}
+
+// Revoked 列出已吊销的节点公钥。
+func (s *sqliteStore) Revoked(ctx context.Context, netID uint32) ([]proto.NodeKey, error) {
+	rows, err := s.db.QueryContext(ctx,
+		"SELECT node_key FROM devices WHERE net_id = ? AND revoked = 1 ORDER BY id", netID)
+	if err != nil {
+		return nil, err
+	}
+	defer func() { _ = rows.Close() }()
+
+	var out []proto.NodeKey
+	for rows.Next() {
+		var raw []byte
+		if err := rows.Scan(&raw); err != nil {
+			return nil, err
+		}
+		var k proto.NodeKey
+		copy(k[:], raw)
+		out = append(out, k)
 	}
 	return out, rows.Err()
 }

@@ -72,6 +72,9 @@ func (a *applier) Apply(u Update) error {
 		next.Regions = copyRegions(u.Map.Regions)
 	}
 	next.Peers = upsertPeers(next.Peers, u.Map.Peers)
+	if len(u.Removed) > 0 {
+		next.Peers = removePeers(next.Peers, u.Removed)
+	}
 
 	a.current = next
 	return nil
@@ -102,6 +105,26 @@ func upsertPeers(dst, updates []proto.Peer) []proto.Peer {
 		if !replaced {
 			out = append(out, copyPeer(p))
 		}
+	}
+	return out
+}
+
+// removePeers 从成员表中删除指定公钥。
+func removePeers(dst []proto.Peer, removed []proto.NodeKey) []proto.Peer {
+	if len(removed) == 0 {
+		return dst
+	}
+	drop := make(map[proto.NodeKey]struct{}, len(removed))
+	for _, k := range removed {
+		drop[k] = struct{}{}
+	}
+
+	out := dst[:0]
+	for _, p := range dst {
+		if _, ok := drop[p.Key]; ok {
+			continue
+		}
+		out = append(out, p)
 	}
 	return out
 }

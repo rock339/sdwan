@@ -26,6 +26,7 @@ var (
 	ErrMissingStore   = errors.New("control: store required")
 	ErrUnknownNetwork = errors.New("control: unknown network")
 	ErrPoolExhausted  = errors.New("control: address pool exhausted")
+	ErrNodeRevoked    = errors.New("control: node revoked")
 )
 
 const (
@@ -106,6 +107,7 @@ func (s *server) Serve(ctx context.Context, ln net.Listener) error {
 		defer cancel()
 		_ = srv.Shutdown(shutdownCtx)
 	}()
+	go s.revocationSweep(ctx)
 
 	err := srv.Serve(ln)
 	if errors.Is(err, http.ErrServerClosed) {
@@ -218,13 +220,17 @@ func (s *server) authenticate(ctx context.Context, ws *websocket.Conn) (*peerCon
 		return pc, store.Device{}, ErrReplayedAuth
 	}
 
-	pc.netID = req.NetID
 	pc.key = req.Node
 	pc.machine = req.Machine
 
-	netRec, err := s.deps.Store.Network(ctx, req.NetID)
+	netRec, err := s.resolveNetwork(ctx, req)
 	if err != nil {
-		return pc, store.Device{}, fmt.Errorf("%w: %v", ErrUnknownNetwork, err)
+		return pc, store.Device{}, err
+	}
+	pc.netID = netRec.ID
+
+	if s.isRevoked(ctx, netRec.ID, req.Node) {
+		return pc, store.Device{}, ErrNodeRevoked
 	}
 
 	dev, err := s.ensureDevice(ctx, netRec, req.Node)
@@ -234,7 +240,7 @@ func (s *server) authenticate(ctx context.Context, ws *websocket.Conn) (*peerCon
 
 	// 令牌随认证结果下发，relay 侧可离线验签。
 	if s.deps.Signer != nil {
-		tok, signErr := s.deps.Signer.Sign(req.Node, req.NetID, time.Now().Add(relayTokenTTL))
+		tok, signErr := s.deps.Signer.Sign(req.Node, netRec.ID, time.Now().Add(relayTokenTTL))
 		if signErr != nil {
 			return pc, store.Device{}, signErr
 		}
@@ -247,6 +253,9 @@ func (s *server) authenticate(ctx context.Context, ws *websocket.Conn) (*peerCon
 
 // ensureDevice 查找或创建成员设备；新设备从网络地址池分配地址。
 func (s *server) ensureDevice(ctx context.Context, netRec store.Network, key proto.NodeKey) (store.Device, error) {
+	// 先回填成员，保证重启后地址分配避开已持久化的地址。
+	s.ensureNet(ctx, netRec.ID)
+
 	dev, err := s.deps.Store.DeviceByKey(ctx, netRec.ID, key)
 	if err == nil {
 		dev.Online = true
@@ -316,24 +325,10 @@ func (s *server) allocate(netID uint32, cidr string) (netip.Addr, error) {
 
 // attach 把连接挂到成员表，并给该连接发一份当前视图。
 func (s *server) attach(ctx context.Context, pc *peerConn, dev store.Device) error {
-	var addrs []netip.Prefix
-	if dev.Addr4 != "" {
-		if p, err := netip.ParsePrefix(dev.Addr4 + "/32"); err == nil {
-			addrs = append(addrs, p)
-		}
-	}
-	if dev.Addr6 != "" {
-		if p, err := netip.ParsePrefix(dev.Addr6 + "/128"); err == nil {
-			addrs = append(addrs, p)
-		}
-	}
+	addrs := addrsOf(dev)
+	ns := s.ensureNet(ctx, pc.netID)
 
 	s.mu.Lock()
-	ns := s.nets[pc.netID]
-	if ns == nil {
-		ns = &netState{id: pc.netID, members: make(map[proto.NodeKey]*member)}
-		s.nets[pc.netID] = ns
-	}
 	m := ns.members[pc.key]
 	if m == nil {
 		m = &member{key: pc.key, conns: make(map[*peerConn]struct{})}

@@ -35,10 +35,12 @@ type Map struct {
 }
 
 // Update 是全量或增量视图更新。
+// Removed 仅在增量更新中生效，用于表达"删除成员"（T2.3 吊销）。
 type Update struct {
-	Base uint64
-	Full bool
-	Map  Map
+	Base    uint64
+	Full    bool
+	Map     Map
+	Removed []proto.NodeKey
 }
 
 // Applier 应用视图更新；失败时保留旧视图。
