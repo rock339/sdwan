@@ -1,191 +1,187 @@
 # sdwan
 
-参考 Tailscale 机制、自研控制面与数据面的组网工具（不用 WireGuard）。
-三个二进制：`agent`（节点）、`control`（协调器 + 管理面 + Web 控制台）、`relay`（区域中继）。
+参考 Tailscale 组网机制、自研控制面与数据面的 SD-WAN 工具（不使用 WireGuard）。
+同一仓库产出三个二进制：`agent`（节点）、`control`（协调器 + 管理面 + Web 控制台）、`relay`（区域中继）。
+当前版本 **v0.1.0**（见 [VERSION](VERSION) 与 [CHANGELOG](CHANGELOG.md)）。
 
-## 前置条件
+## 项目简介
 
-| 项 | 要求 |
+candy / cacao 的隧道由共享口令派生密钥、中继明文转发、无握手与重放保护。本项目保留它们的
+模块划分与运营模型，把数据面换成**每对节点独立的 Noise IK 会话 + ChaCha20-Poly1305 密文帧**，
+控制面重做为**签名认证 + netmap 增量下发 + 可持久化的协调器**，并把中继拆成独立进程，
+按公钥转发密文。目标是先打通“单 peer 直连 → 中继兜底 → 三路径选路”的主干，再逐步补齐
+ACL、DNS、五端客户端与 OpenWrt。
+
+## 特性
+
+- **自研隧道**：24B 外层头 + 16B AEAD 标签、Noise IK 1-RTT、AAD 绑定目的公钥、2048 位重放窗口、
+  软/硬重密钥（2^30 包/300s、2^31 包/360s）。
+- **三路径选路**：直连（v6 优先）、对等中继、区域中继；评分 + 升级/降级阈值 + 10s 驻留 + 60s 抖动上限；
+  归属区域全挂时按 RTT 切最近区域。
+- **控制面**：机器密钥（Ed25519）挑战签名、节点密钥（X25519）握手、netmap 全量/增量（带序列号与缺口回退）、
+  IPAM（v4/v6）、密钥轮换与吊销、SQLite 持久化。
+- **中继**：DERP 式 `1B 类型 + 4B 长度` 帧、按节点公钥寻址、令牌离线验签、PeerGone、TLS 可选。
+- **策略与命名**：ACL 规则编译进 netmap、agent 出/入双向执行（默认拒绝）；虚拟域名记录 + hosts 交接。
+- **可观测**：control/agent 的 `/metrics`、结构化日志（`-log-level`）。
+- **交付物**：三二进制 CLI、`-version`、release 脚本（4 目标 + SHA256）、Docker compose demo、
+  Web 控制台、OpenWrt 打包物料、CI（构建/测试/lint/预算/交叉编译/静态校验/release 上传）。
+
+## 架构
+
+```
+                    ┌──────────────────────────────┐
+                    │  control（协调器 + 管理面）   │
+                    │  WS 认证 · netmap 增量 · IPAM  │
+                    │  ACL/DNS 配置 · 令牌签发       │
+                    │  /metrics · Web 控制台         │
+                    └───────┬──────────────┬───────┘
+            控制通道(8443)  │              │  管理 REST(8080)
+        ┌───────────────────┘              └──────────────┐
+        │                                                 │
+┌───────▼────────┐   UDP 41641（密文帧/探测）   ┌──────────▼───────┐
+│ agent A        │◄────────────────────────────►│ agent B          │
+│ TUN·ACL·DNS    │                              │ TUN·ACL·DNS      │
+│ 隧道·选路      │──┐                        ┌──│ 隧道·选路        │
+└────────────────┘  │  TLS 443（密文帧）       │  └──────────────────┘
+                    └────────► relay ◄─────────┘
+                        按节点公钥转发，不可解密
+```
+
+| 模块 | 职责 | 目录 |
+| --- | --- | --- |
+| 数据面 | 帧、Noise 握手、会话、重放、重密钥 | `internal/tunnel` |
+| 选路 | 候选、探测、评分、状态机、跨区降级 | `internal/path` |
+| 控制面 | WS 客户端/服务端、netmap、策略仓库、管理 REST | `internal/control` |
+| 中继 | 密文转发、令牌验签、home | `internal/relay` |
+| 平台 | TUN、路由、地址热更新（含回滚） | `internal/platform` |
+| 装配 | 唯一同时依赖上述模块的包 | `internal/agent` |
+
+## 目录结构
+
+```
+cmd/{agent,control,relay}/   三个进程入口与 flag
+internal/proto/              共享值类型
+internal/tunnel/             自研隧道（帧/握手/会话/重放）
+internal/path/               候选、探测、选路、NAT 分类
+internal/netmap/             网络视图与增量应用
+internal/acl/                规则执行引擎（默认拒绝）
+internal/dns/                虚拟域解析与 hosts 交接
+internal/control/            控制面客户端、协调器、管理 REST、策略仓库
+internal/relay/              中继客户端/服务端与帧编解码
+internal/store/              持久化契约 + SQLite 子包（迁移）
+internal/token/              Ed25519 中继令牌
+internal/platform/           TUN/路由/地址（平台实现 + 桩）
+internal/agent/              装配层与数据流
+internal/{metrics,logging}/  最小指标与结构化日志
+web/                         Vue3 控制台（无构建步骤）
+clients/openwrt/             package Makefile、procd、UCI、nft、dnsmasq
+deploy/docker/               compose 一键两节点 demo
+docs/                        设计、CLI、runbook、预算、交付清单
+scripts/                     构建/发布/校验/冒烟/E2E 脚本
+```
+
+## 构建
+
+```bash
+go build ./...                  # 编译校验
+make check                      # 格式/vet/依赖方向/代码预算/单测
+./scripts/release.sh            # 发布包 + SHA256SUMS
+./bin/agent -version            # 版本由 ldflags 注入
+```
+
+前置条件：Go 1.22+；`iproute2`、`iptables`/`nftables`；运行 agent 需 root（或 `CAP_NET_ADMIN`）
+与 `/dev/net/tun`。发布目标：linux amd64/arm64、openwrt mips/mipsle。
+
+实测发布产物：amd64 8.9MB、arm64 8.0MB、mipsle 4.2MB、mips 4.3MB（tar.gz）；
+`sha256sum -c SHA256SUMS` 通过。
+
+## CLI 与配置
+
+| 二进制 | 关键参数 |
 | --- | --- |
-| 构建 | Go 1.22+（`go.mod` 声明 1.22）；`iproute2`、`iptables`/`nftables` |
-| 运行 agent | Linux，root 或 `CAP_NET_ADMIN`，存在 `/dev/net/tun` |
-| 端口 | control `8443/tcp`（WS）；agent `41641/udp`；relay `443/tcp`（或自定义） |
-| 支持的发布目标 | linux amd64/arm64、openwrt mips/mipsle |
+| `control` | `-listen`(8443) `-admin-listen`(8080) `-storage` `-token-key` `-admin-token` `-web-root` `-log-level` |
+| `relay` | `-listen`(9443) `-region` `-token-pub` `-tls-cert/-tls-key` `-log-level` |
+| `agent` | `-listen`(41641) `-control` `-network` `-tun` `-mtu`(1240) `-relay-region` `-machine-key` `-node-key` `-dns-hosts` `-metrics-listen` `-log-level` |
 
-> Windows 不受支持：`internal/platform` 没有 Windows TUN 后端（构造函数会 panic），
-> 且 `control` 的 SQLite 驱动在 mips 上按设计排除（control 只跑在服务器架构）。
+完整说明与 REST 示例见 [docs/cli.md](docs/cli.md)。
 
-## 一、构建与版本
+## 控制台
 
-```bash
-go build ./...                 # 校验
-make check                     # 格式/vet/依赖方向/代码预算/单测
-./scripts/release.sh           # 产出 dist/sdwan-<version>/ 与 SHA256SUMS
-./bin/agent -version           # 版本由 -ldflags 注入：<version> (<commit>, <date>)
-```
+`control` 在管理端口托管 `web/`（Vue 3 + 原生 JS + 手写 CSS，无构建步骤）：概览（节点/在线/中继/
+路径分布）、设备（公钥前缀、虚拟地址、在线、路径类型、RTT、切换原因）、ACL 与 DNS 在线编辑。
+界面遵循 `frontend-ui-spec` 的 `--ds-*` 设计变量，禁用玻璃拟态、装饰性渐变与 3D。
 
-`scripts/release.sh` 使用 `-X sdwan/internal/version.{Version,Commit,Date}` 注入版本，
-构建 linux amd64/arm64（agent+control+relay）与 openwrt mips/mipsle（agent+relay），
-并对每个文件与 tar.gz 生成 `SHA256SUMS`。校验：
+## OpenWrt
 
-```bash
-cd dist/sdwan-<version> && sha256sum -c SHA256SUMS
-```
+`clients/openwrt/` 提供 package Makefile、procd init、UCI 配置、独立 nft 表（中继 443 限速 +
+TUN MSS 钳制）与 dnsmasq 接入脚本；产物可用 SDK 构建，或用 `scripts/package-openwrt.sh` 从发布
+二进制组装 ipk。**未在真机/opkg 验证**（见已知限制）。
 
-## 二、从零到首个节点互通
-
-以下示例把 control、relay 放在同一台服务器，两台客户端分别是 `A`、`B`。
-
-### 1. 启动 control
-
-```bash
-mkdir -p /var/lib/sdwan
-./bin/control \
-  -listen 0.0.0.0:8443 \
-  -admin-listen 127.0.0.1:8080 \
-  -admin-token 'change-me' \
-  -storage /var/lib/sdwan/sdwan.db \
-  -token-key /var/lib/sdwan/token.key \
-  -web-root ./web
-```
-
-- 首次启动自动创建网络 `ID=1`（`10.0.0.0/24`、`fd00::/64`），并生成 `token.key` / `token.key.pub`。
-- 打开 `http://<服务器>:8080/`（先在控制台顶栏填 `-admin-token` 的值）即可看到控制台。
-
-### 2. 配置中继区域
-
-```bash
-curl -H 'Authorization: Bearer change-me' -X PUT http://127.0.0.1:8080/relay-regions \
-  -d '{"id":1,"name":"home","hosts":["<服务器公网IP>:443"]}'
-```
-
-没有中继也能直连；中继是直连失败时的兜底。
-
-### 3. 启动 relay（可选但建议）
-
-```bash
-./bin/relay -listen 0.0.0.0:443 -region 1 \
-  -token-pub /var/lib/sdwan/token.key.pub \
-  -tls-cert /etc/sdwan/relay.crt -tls-key /etc/sdwan/relay.key
-```
-
-不提供证书时为明文 TCP（仅内网/demo）；生产请用 TLS 或前置 TLS 代理，并放行 443/tcp。
-
-### 4. 在 A、B 上启动 agent
-
-```bash
-sudo ./bin/agent \
-  -listen 0.0.0.0:41641 \
-  -control ws://<服务器>:8443 \
-  -network 1 \
-  -tun sdwan0 -mtu 1240 \
-  -relay-region 1
-```
-
-- 首次运行自动生成 `machine.key`（Ed25519）与 `node.key`（X25519，0600）。
-- agent 会用 netmap 的 `Self.Addrs` 热配置 TUN 地址与路由，并在控制台设备页显示在线状态、
-  当前路径（直连/对等中继/区域中继）、RTT 与最近切换原因。
-
-### 5. 验证互通
-
-```bash
-# 在 A 上（虚拟地址以控制台/设备接口为准）
-ping 10.0.0.2
-```
-
-控制台或 `GET /devices` 应看到两台节点在线，`pathKind` 为 0（直连）或 >0（中继）。
-若两端都在 NAT 后且直连失败，agent 会在约 15s 内降级到中继，`pathReason` 会记录原因。
-
-### 6. 策略与 DNS（可选）
-
-```bash
-TOKEN='Authorization: Bearer change-me'
-# ACL：只允许 A(10.0.0.1) 访问 B(10.0.0.2) 的 22/tcp
-curl -H "$TOKEN" -X PUT http://127.0.0.1:8080/acl -d '{"netId":1,"rules":[
-  {"Src":"10.0.0.1/32","Dst":"10.0.0.2/32","Proto":6,"Ports":[{"Lo":22,"Hi":22}]}
-]}'
-
-# DNS：虚拟域名
-curl -H "$TOKEN" -X PUT http://127.0.0.1:8080/dns -d '{"netId":1,"records":[
-  {"Name":"nas.sdwan","Addrs":["10.0.0.2"]}
-]}'
-```
-
-agent 可加 `-dns-hosts /tmp/sdwan-hosts` 生成 hosts 片段，交给 systemd-resolved 或 dnsmasq。
-
-## 三、OpenWrt
-
-物料在 `clients/openwrt/`：
-
-| 文件 | 作用 |
-| --- | --- |
-| `Makefile` | 包定义（`golang.mk`，依赖 `kmod-tun`、`nftables`） |
-| `files/sdwan.config` | UCI 默认配置（`/etc/config/sdwan`） |
-| `files/sdwan.init` | procd 启动：agent 常驻、relay 可选、respawn |
-| `files/sdwan-nft.sh` | 独立 `table inet sdwan`，放行/限速中继 443；`fw4 reload` 不清除 |
-| `files/sdwan-dnsmasq.sh` | 写 `/tmp/dnsmasq.d/sdwan.conf`（`addn-hosts` + `rebind-domain-ok`） |
-
-用 OpenWrt SDK 构建：
-
-```bash
-# 在 SDK 目录
-cp -r <repo> package/sdwan && cd package/sdwan/clients/openwrt
-make package/sdwan/compile V=s
-```
-
-或先用 `./scripts/release.sh` 生成 mips 产物，再组装 ipk：
-
-```bash
-ARCH=mips_24kc TARGET=linux-mipsle ./scripts/package-openwrt.sh
-```
-
-UCI 示例（`/etc/config/sdwan`）：
-
-```sh
-config sdwan 'main'
-	option enabled '1'
-	option control_url 'wss://control.example'
-	option network '1'
-	option relay_region '1'
-	option dns_domain 'sdwan.internal'
-	option relay_enabled '0'
-```
-
-然后 `/etc/init.d/sdwan enable && /etc/init.d/sdwan start`。
-
-> **未验证**：本仓库的 CI/开发环境没有 OpenWrt SDK、也没有 opkg/目标设备，因此
-> `clients/openwrt/Makefile`、ipk 组装与 `opkg install` 未实测；`scripts/package-openwrt.sh`
-> 在没有 `ar` 时会退化为 tar.gz 形式的 `.ipk`（opkg 可能不接受）。需在 SDK 或真机上验证。
-
-## 四、Docker 一键 demo
+## Docker demo
 
 ```bash
 cd deploy/docker && ./demo.sh
 ```
 
-compose 内自举网络与区域，起 control + relay + agent-a/agent-b（`NET_ADMIN` + `/dev/net/tun`），
-等待两节点在线后自动执行 A ping B 并打印 agent 指标。指标端点与结构化日志见
-[docs/cli.md](docs/cli.md)；真机验证清单见 [docs/runbook.md](docs/runbook.md)。
+compose 自举网络与区域，起 control + relay + agent-a/agent-b（`NET_ADMIN`、`/dev/net/tun`），
+等两节点在线后执行 A ping B 并打印指标。**本仓库环境无 Docker，未执行**。
 
-## 五、交付状态
+## 部署形态
 
-能力清单、已验证/未验证项与原因、部署形态、CI 覆盖与下一步见
-[docs/delivery.md](docs/delivery.md)。当前本地验证：149 个测试通过、代码预算 6777/6850、
-交叉编译（含 openwrt mips/mipsle）与发布校验通过；Docker compose 与 TUN/netns 链路因环境
-无 Docker/特权未实测。
+| 形态 | 组成 |
+| --- | --- |
+| 本地 demo | control + relay + 2 agent（compose 或 netns 脚本） |
+| 单区生产 | control ×1（SQLite）+ relay ×2（按 RTT 选 home）+ agent ×N |
+| 多区生产 | control ×2 + PostgreSQL（待实现）+ 每区 relay ≥2 + agent 按延迟选 home |
+| 边缘 / OpenWrt | 路由器跑 agent，就近 relay，条件满足时兼任对等中继 |
 
-## 六、验证脚本
+## 指标与日志
 
-| 脚本 | 权限 | 内容 |
-| --- | --- | --- |
-| `scripts/smoke-local.sh` | 普通用户 | 构建、control/REST/relay、控制台静态页 |
-| `scripts/e2e-netns.sh` / `scripts/demo.sh` | root + `/dev/net/tun` | 双 netns 直连 → 阻断 UDP 走中继 → 跨区切换 |
-| `scripts/release.sh` | 普通用户 | 发布包 + SHA256SUMS |
-| `scripts/package-openwrt.sh` | 普通用户 | 用发布产物组装 ipk |
+- `control` 管理端口 `/metrics`（免令牌）：设备总数/在线、中继区域、ACL/DNS 条目、路径类型分布。
+- `agent` `-metrics-listen`：对端数、生效路径数、隧道会话数、ACL 允许/拒绝计数。
+- 三个二进制统一 slog 结构化日志（`time/level/msg` + 业务字段），级别由 `-log-level` 控制。
 
-## 七、已知限制
+真机验证步骤与预期输出见 [docs/runbook.md](docs/runbook.md)；能力与验证矩阵见
+[docs/delivery.md](docs/delivery.md)。
 
-- Windows 无平台实现；macOS/iOS/Android 仅有接口桩，未接系统隧道。
-- 控制面为单实例 SQLite；多副本需要 PostgreSQL（T7.2）与成员表列举。
-- 路径遥测为 5s 尽力上报，仅当前生效路径。
-- 管理 REST 为单一共享令牌；生产需 TLS/反代与更细粒度鉴权。
+## 版本
+
+当前 **v0.1.0**。版本号以 [VERSION](VERSION) 为准；二进制版本由构建期
+`-ldflags -X sdwan/internal/version.{Version,Commit,Date}` 注入，`-version` 可查。
+
+## 许可证
+
+本项目使用仓库根目录的 **GNU GPL v3**（见 [LICENSE](LICENSE)）。
+
+## AI 协作开发
+
+本仓库主要由 AI Agent 在人工设定的目标与约束下实现，措辞与范围如实说明：
+
+- **实现**：需求拆解、包结构、协议实现、测试、文档与脚本均由 AI 生成；每次改动都经过
+  `go build`/`go vet`/`go test`/`gofmt`/`golangci-lint`/依赖规则/代码预算/交叉编译的门禁检查。
+- **测试与检查**：当前 12 个包、149 条测试通过；密码学基准约 450 MB/s、端到端约 165 MB/s；
+  代码预算 6777/6850 行；CI 覆盖构建、测试、lint、预算、交叉编译（含 openwrt mips/mipsle）、
+  shell/YAML 静态校验与 release 产物上传。
+- **需人工复核**：密码学组合与 Noise 用法、重密钥/重放边界的属性测试、ACL 语义与默认拒绝策略、
+  生产级 TLS/认证部署、OpenWrt/Docker/移动端真机行为。上述项中，凡本环境无法验证的均在
+  [docs/delivery.md](docs/delivery.md) 与 [docs/runbook.md](docs/runbook.md) 标注为“未验证”。
+- **不作为生产承诺**：v0.1.0 是功能闭环的技术预览版本，真机网络矩阵尚未跑完。
+
+## 文档索引
+
+| 文档 | 内容 |
+| --- | --- |
+| [docs/cli.md](docs/cli.md) | 三个二进制的参数、REST 示例、控制台与版本 |
+| [docs/runbook.md](docs/runbook.md) | 真机验证步骤、预期输出、排错清单 |
+| [docs/delivery.md](docs/delivery.md) | 能力清单、已验证/未验证项与原因、部署形态、下一步 |
+| [docs/performance-budget.md](docs/performance-budget.md) | 性能与代码量预算、基准方法、优化记录 |
+| [docs/netlink-assessment.md](docs/netlink-assessment.md) | 是否用 netlink 替换 `ip` 命令的评估 |
+| [CHANGELOG.md](CHANGELOG.md) | v0.1.0 范围与已知限制 |
+
+## 已知限制
+
+- Windows 无平台实现，不支持；macOS/iOS/Android 仅接口桩。
+- 控制面单实例 SQLite；多副本需 PostgreSQL 与成员表列表能力（未实现）。
+- DNS 目前只提供 hosts 交接，未内置 UDP 53 服务；ACL 仅按节点虚拟网段/协议/端口匹配。
+- 路径遥测为 5s 尽力上报，仅当前生效路径；管理 REST 为单一共享令牌。
+- Docker compose、TUN/netns 链路、OpenWrt ipk 与 TLS 中继握手未在本环境验证，原因见交付清单。
