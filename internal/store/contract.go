@@ -56,6 +56,7 @@ type RelayRegion struct {
 type Store interface {
 	Network(ctx context.Context, id uint32) (Network, error)
 	NetworkByName(ctx context.Context, name string) (Network, error)
+	UpsertNetwork(ctx context.Context, n Network) error
 	DeviceByKey(ctx context.Context, netID uint32, key proto.NodeKey) (Device, error)
 	// Devices 列出一个网络的全部设备（含吊销的，由调用方过滤）。
 	Devices(ctx context.Context, netID uint32) ([]Device, error)

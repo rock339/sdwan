@@ -20,11 +20,11 @@ declare -A BUDGET=(
 	[internal/dns]=60
 	[internal/compat]=40
 	[internal/control/policy]=40
-	[cmd/agent]=60
-	[cmd/control]=60
-	[cmd/relay]=60
+	[cmd/agent]=150
+	[cmd/control]=130
+	[cmd/relay]=90
 )
-TOTAL_BUDGET=6400
+TOTAL_BUDGET=6600
 
 count_dir() {
 	local dir=$1

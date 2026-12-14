@@ -242,6 +242,15 @@ func (s *sqliteStore) NetworkByName(ctx context.Context, name string) (store.Net
 	return n, nil
 }
 
+// UpsertNetwork 写入或更新一个网络（bootstrap 与运维使用）。
+func (s *sqliteStore) UpsertNetwork(ctx context.Context, n store.Network) error {
+	_, err := s.db.ExecContext(ctx,
+		`INSERT INTO networks (id, name, dhcp_v4, dhcp_v6) VALUES (?, ?, ?, ?)
+		 ON CONFLICT (id) DO UPDATE SET name = excluded.name, dhcp_v4 = excluded.dhcp_v4, dhcp_v6 = excluded.dhcp_v6`,
+		n.ID, n.Name, n.DHCPv4, n.DHCPv6)
+	return err
+}
+
 // Devices 列出一个网络的全部设备（含已吊销），按地址排序保证输出稳定。
 func (s *sqliteStore) Devices(ctx context.Context, netID uint32) ([]store.Device, error) {
 	rows, err := s.db.QueryContext(ctx,

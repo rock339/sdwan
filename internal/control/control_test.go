@@ -5,9 +5,13 @@ import (
 	"context"
 	"crypto/ed25519"
 	"crypto/rand"
+	"encoding/json"
 	"errors"
 	"net"
+	"net/http"
+	"net/http/httptest"
 	"net/netip"
+	"strings"
 	"sync"
 	"testing"
 	"time"
@@ -60,6 +64,13 @@ func (f *fakeStore) NetworkByName(_ context.Context, name string) (store.Network
 		}
 	}
 	return store.Network{}, errors.New("network not found")
+}
+
+func (f *fakeStore) UpsertNetwork(_ context.Context, n store.Network) error {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.networks[n.ID] = n
+	return nil
 }
 
 func (f *fakeStore) DeviceByKey(_ context.Context, _ uint32, key proto.NodeKey) (store.Device, error) {
@@ -779,4 +790,37 @@ func deltaKey(b byte) proto.NodeKey {
 	var k proto.NodeKey
 	k[0] = b
 	return k
+}
+
+func TestAdminRelayRegions(t *testing.T) {
+	fs := newFakeStore()
+	srv := httptest.NewServer(NewAdminHandler(fs))
+	defer srv.Close()
+
+	body := strings.NewReader(`{"id":5,"name":"cn","hosts":["a:443","b:443"]}`)
+	req, err := http.NewRequest(http.MethodPut, srv.URL+"/relay-regions", body)
+	if err != nil {
+		t.Fatalf("NewRequest: %v", err)
+	}
+	resp, err := http.DefaultClient.Do(req)
+	if err != nil {
+		t.Fatalf("PUT: %v", err)
+	}
+	_ = resp.Body.Close()
+	if resp.StatusCode != http.StatusNoContent {
+		t.Fatalf("PUT status = %d", resp.StatusCode)
+	}
+
+	getResp, err := http.Get(srv.URL + "/relay-regions")
+	if err != nil {
+		t.Fatalf("GET: %v", err)
+	}
+	defer func() { _ = getResp.Body.Close() }()
+	var regions []store.RelayRegion
+	if err := json.NewDecoder(getResp.Body).Decode(&regions); err != nil {
+		t.Fatalf("decode: %v", err)
+	}
+	if len(regions) != 1 || regions[0].ID != 5 || len(regions[0].Hosts) != 2 {
+		t.Fatalf("regions = %+v", regions)
+	}
 }

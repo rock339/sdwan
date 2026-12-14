@@ -33,10 +33,10 @@
 | 包 | 预算 | 当前 |
 | --- | --- | --- |
 | `internal/tunnel` | 1200 | 1081 |
-| `internal/control` | 1450 | 1338 |
+| `internal/control` | 1450 | 1381 |
 | `internal/path` | 700 | 650 |
 | `internal/agent` | 1200 | 1145 |
-| `internal/store`（含 `sqlite` 子包） | 400 | 360 |
+| `internal/store`（含 `sqlite` 子包） | 400 | 368 |
 | `internal/platform` | 500 | 411 |
 | `internal/netmap` | 260 | 193 |
 | `internal/token` | 120 | 83 |
@@ -46,10 +46,16 @@
 | `internal/dns` | 60 | 25 |
 | `internal/compat` | 40 | 10 |
 | `internal/control/policy` | 40 | 3 |
-| `cmd/*`（各） | 60 | 20–25 |
-| **合计** | **6400** | **5895** |
+| `cmd/agent` | 150 | 136 |
+| `cmd/control` | 130 | 110 |
+| `cmd/relay` | 90 | 75 |
+| **合计** | **6600** | **6202** |
 
-本轮（收口：持久化 + 增量 netmap + 精简）新增持久化与增量下发后，通过去重（撤销推送复用广播）、
+本轮（真实链路验证）新增三个 CLI 的可执行入口（control/agent/relay，+241 行）与
+relay 区域表的管理 REST（+43 行）、`Store.UpsertNetwork`（+12 行）；
+按 §1.2 上调 `cmd/*` 单项预算与合计（6400→6600），其余包未动。
+
+上一轮（收口：持久化 + 增量 netmap + 精简）新增持久化与增量下发后，通过去重（撤销推送复用广播）、
 移除未使用字段/函数（`transport`、`switches`、`itoa`、`networkError`、`encodeNode`、`lookupMemberLocked`）、
 把测试专用方法移入 `_test.go`，合计从 5900 降到 **5895**，未上调任何预算。
 

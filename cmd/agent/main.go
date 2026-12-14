@@ -1,17 +1,119 @@
 // Package main 是节点守护进程（agent）的入口。
 package main
 
-import "os"
+import (
+	"context"
+	"crypto/ed25519"
+	"crypto/rand"
+	"errors"
+	"log"
+	"os"
+	"os/signal"
+	"syscall"
+
+	"golang.org/x/crypto/curve25519"
+
+	"sdwan/internal/agent"
+	"sdwan/internal/control"
+	"sdwan/internal/platform"
+	"sdwan/internal/proto"
+)
 
 func main() {
 	cfg, err := loadConfig(os.Args[1:])
 	if err != nil {
-		panic(err)
+		log.Fatal(err)
 	}
-	if err := run(cfg); err != nil {
-		panic(err)
+	ctx, stop := signal.NotifyContext(context.Background(), syscall.SIGINT, syscall.SIGTERM)
+	defer stop()
+	if err := run(ctx, cfg); err != nil && !errors.Is(err, context.Canceled) {
+		log.Fatal(err)
 	}
 }
 
-// run 是 agent 的启动流程，阶段 0 先以 panic 占位。
-func run(cfg Config) error { panic("not implemented") }
+func run(ctx context.Context, cfg Config) error {
+	machine, err := loadMachineKey(cfg.MachineKey)
+	if err != nil {
+		return err
+	}
+	nodeKey, err := loadNodeKey(cfg.NodeKey)
+	if err != nil {
+		return err
+	}
+	nodePub, err := curve25519.X25519(nodeKey[:], curve25519.Basepoint)
+	if err != nil {
+		return err
+	}
+
+	client, err := control.NewClientWithSigner(control.ClientConfig{
+		URL:        cfg.ControlURL,
+		Network:    cfg.Network,
+		MachineKey: proto.MachineKey(machine.Public().(ed25519.PublicKey)),
+		NodeKey:    proto.NodeKey(nodePub),
+	}, machine)
+	if err != nil {
+		return err
+	}
+
+	a, err := agent.New(agent.Config{
+		Name:    cfg.Tun,
+		MTU:     cfg.MTU,
+		Listen:  cfg.Listen,
+		NodeKey: proto.NodeKey(nodeKey),
+		Relay:   &agent.RelayConfig{Region: uint32(cfg.RelayRegion)},
+	}, agent.Deps{
+		Tun:     platform.NewTunProvider(),
+		Routes:  platform.NewRouteManager(),
+		Control: client,
+	})
+	if err != nil {
+		return err
+	}
+
+	log.Printf("agent starting: tun=%s control=%s network=%s", cfg.Tun, cfg.ControlURL, cfg.Network)
+	return a.Run(ctx)
+}
+
+func loadMachineKey(path string) (ed25519.PrivateKey, error) {
+	if raw, err := os.ReadFile(path); err == nil {
+		switch len(raw) {
+		case ed25519.SeedSize:
+			return ed25519.NewKeyFromSeed(raw), nil
+		case ed25519.PrivateKeySize:
+			return ed25519.PrivateKey(raw), nil
+		default:
+			return nil, errors.New("invalid machine key file")
+		}
+	}
+	pub, priv, err := ed25519.GenerateKey(rand.Reader)
+	if err != nil {
+		return nil, err
+	}
+	if err := os.WriteFile(path, priv.Seed(), 0o600); err != nil {
+		return nil, err
+	}
+	if err := os.WriteFile(path+".pub", pub, 0o644); err != nil {
+		return nil, err
+	}
+	log.Printf("generated machine key %s", path)
+	return priv, nil
+}
+
+func loadNodeKey(path string) ([32]byte, error) {
+	var key [32]byte
+	if raw, err := os.ReadFile(path); err == nil {
+		if len(raw) != len(key) {
+			return key, errors.New("invalid node key file")
+		}
+		copy(key[:], raw)
+		return key, nil
+	}
+	if _, err := rand.Read(key[:]); err != nil {
+		return key, err
+	}
+	if err := os.WriteFile(path, key[:], 0o600); err != nil {
+		return key, err
+	}
+	log.Printf("generated node key %s", path)
+	return key, nil
+}

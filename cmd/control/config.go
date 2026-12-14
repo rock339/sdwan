@@ -1,16 +1,26 @@
+//go:build !mips && !mipsle && !mips64 && !mips64le
+
 package main
+
+import "flag"
 
 // Config 是 control 进程的启动配置。
 type Config struct {
-	// Listen 是控制通道与管理面的监听地址（默认 :443）。
-	Listen string
-	// Storage 是存储 DSN（默认 SQLite 文件）。
-	Storage string
-	// DevRelay 开启进程内中继，仅用于开发与演示。
-	DevRelay bool
-	// TLS 控制是否启用 TLS；证书与私钥由 Storage 目录提供。
-	TLS bool
+	Listen      string
+	AdminListen string
+	Storage     string
+	TokenKey    string
 }
 
-// loadConfig 解析命令行与配置文件，阶段 0 先以 panic 占位。
-func loadConfig(args []string) (Config, error) { panic("not implemented") }
+func loadConfig(args []string) (Config, error) {
+	fs := flag.NewFlagSet("control", flag.ContinueOnError)
+	cfg := Config{}
+	fs.StringVar(&cfg.Listen, "listen", "127.0.0.1:8443", "控制通道（WebSocket）监听地址")
+	fs.StringVar(&cfg.AdminListen, "admin-listen", "127.0.0.1:8080", "管理 REST 监听地址，空字符串关闭")
+	fs.StringVar(&cfg.Storage, "storage", "sdwan.db", "SQLite 数据库文件路径")
+	fs.StringVar(&cfg.TokenKey, "token-key", "token.key", "中继令牌签名私钥（不存在则生成，公钥写入 .pub）")
+	if err := fs.Parse(args); err != nil {
+		return Config{}, err
+	}
+	return cfg, nil
+}

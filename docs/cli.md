@@ -1,0 +1,121 @@
+# CLI 使用文档
+
+三个二进制共享同一套约定：`flag` 解析命令行、首次启动自动生成密钥文件、`SIGINT/SIGTERM` 优雅退出。
+日志走标准库 `log`（时间戳 + 简要事件），当前不区分日志级别。
+
+## control（控制面）
+
+| 参数 | 默认值 | 说明 |
+| --- | --- | --- |
+| `-listen` | `127.0.0.1:8443` | WebSocket 控制通道监听地址 |
+| `-admin-listen` | `127.0.0.1:8080` | 管理 REST 监听地址，空字符串关闭 |
+| `-storage` | `sdwan.db` | SQLite 数据库文件（单写契约） |
+| `-token-key` | `token.key` | 中继令牌签名私钥；不存在则生成，并把公钥写入 `token.key.pub` |
+
+> 平台说明：`control` 依赖 SQLite 驱动，**不在 mips/mipsle 上构建**（build tag 排除）；
+> OpenWrt 上只部署 `agent`/`relay`。
+
+首次启动会自举网络 `ID=1`（`10.0.0.0/24`，`fd00::/64`），便于 demo 直接使用。
+
+```bash
+./bin/control -listen 0.0.0.0:8443 -admin-listen 127.0.0.1:8080 \
+  -storage /var/lib/sdwan/sdwan.db -token-key /var/lib/sdwan/token.key
+```
+
+管理 REST（最小集）：
+
+```bash
+# 写入/更新某区域的中继节点
+curl -X PUT http://127.0.0.1:8080/relay-regions \
+  -d '{"id":1,"name":"home","hosts":["relay1.example:443","relay2.example:443"]}'
+
+# 查看区域表
+curl http://127.0.0.1:8080/relay-regions
+```
+
+返回：`PUT` 成功为 `204 No Content`；`GET` 返回 `[{"ID":1,"Name":"home","Hosts":[...]}]`。
+该接口未做认证，生产需置于内网/TLS/认证代理之后。
+
+## relay（区域中继）
+
+| 参数 | 默认值 | 说明 |
+| --- | --- | --- |
+| `-listen` | `127.0.0.1:9443` | 中继监听地址 |
+| `-region` | `1` | 所属区域编号 |
+| `-token-pub` | `token.key.pub` | control 的令牌验签公钥 |
+| `-tls-cert` / `-tls-key` | 空 | 同时给出时启用 TLS 1.3，否则明文 TCP |
+
+```bash
+# 明文（demo/内网）
+./bin/relay -listen 0.0.0.0:9443 -region 1 -token-pub /var/lib/sdwan/token.key.pub
+
+# TLS
+./bin/relay -listen 0.0.0.0:443 -region 1 \
+  -token-pub /var/lib/sdwan/token.key.pub \
+  -tls-cert /etc/sdwan/relay.crt -tls-key /etc/sdwan/relay.key
+```
+
+中继只按节点公钥转发隧道密文，不解析内层、不持有数据库。
+
+## agent（节点）
+
+| 参数 | 默认值 | 说明 |
+| --- | --- | --- |
+| `-listen` | `0.0.0.0:41641` | 本端 UDP 监听地址 |
+| `-control` | `ws://127.0.0.1:8443` | 控制面 WebSocket 地址 |
+| `-network` | `1` | 网络名或数字 ID |
+| `-machine-key` | `machine.key` | 机器私钥（Ed25519），不存在则生成 |
+| `-node-key` | `node.key` | 节点私钥（X25519），不存在则生成 |
+| `-tun` | `sdwan0` | TUN 接口名 |
+| `-mtu` | `1240` | 内层 MTU（外层 1280） |
+| `-relay-region` | `1` | 归属中继区域编号 |
+
+```bash
+sudo ./bin/agent -listen 0.0.0.0:41641 -control wss://control.example \
+  -network 1 -tun sdwan0 -relay-region 1
+```
+
+行为要点：
+
+- 启动后向 control 认证并订阅 netmap；对端、虚拟 IP、relay 候选**全部来自 netmap**。
+- 按 netmap `Self.Addrs` 热配置 TUN 地址与路由（失败自动回滚，保留上次成功配置）。
+- 直连不通时先走对等中继/归属中继（“先通再优化”）；区域全挂则按 RTT 切最近区域（60s 抖动上限）。
+- 需要 root（或 `CAP_NET_ADMIN`）与 `/dev/net/tun`。
+
+## 一键 demo 与验证脚本
+
+| 脚本 | 权限 | 内容 |
+| --- | --- | --- |
+| `scripts/smoke-local.sh` | 普通用户 | 构建、启动 control + 管理 REST、写入区域表、启动 relay 并检查监听 |
+| `scripts/e2e-netns.sh` | root + `/dev/net/tun` | 两个 netns 各起一个 agent，验证直连 → 阻断 UDP 走中继 → 关闭归属中继后跨区切换 |
+| `scripts/demo.sh` | root | `e2e-netns.sh` 的包装，一条命令跑完整 demo |
+
+```bash
+./scripts/smoke-local.sh     # 无需 root
+sudo ./scripts/demo.sh       # 需要 root 与 /dev/net/tun，日志在 /tmp/sdwan-e2e/logs
+```
+
+### 本仓库环境的实际验证情况
+
+- ✅ `scripts/smoke-local.sh`：已在本环境执行通过（非 root）。实测输出见下。
+- ❌ `scripts/e2e-netns.sh`：**未执行**。当前开发沙箱 `uid=1000`、无 `/dev/net/tun`、
+  无创建 netns 权限（`mkdir /run/netns: Permission denied`），无法创建 TUN 与网络命名空间。
+  脚本已做前置检查并给出明确报错；请在具备 root 的机器上运行。
+
+`smoke-local.sh` 实测输出（本机）：
+
+```
+== build ==
+built: agent control relay
+== control ==
+-- PUT /relay-regions
+HTTP 204
+-- GET /relay-regions
+[{"ID":1,"Name":"home","Hosts":["127.0.0.1:29914"]}]
+
+== relay ==
+relay listening on 127.0.0.1:29914 (plain TCP, region 1)
+-- relay TCP reachable
+OK
+SMOKE_OK
+```
